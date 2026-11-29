@@ -47,6 +47,8 @@ public static class ManifestAnalyzeResultParser
                                 geometry[key] = ReadRegions(field);
                             }
                     }
+                    if (values.TryGetValue("sealNumber", out var seal) && SealNumberNormalizer.Normalize(seal) is { } normalizedSeal)
+                        values["sealNumber"] = normalizedSeal;
                     if (values.TryGetValue("containerNumber", out var number))
                     {
                         var split = ContainerNumberSuffixSplitter.Split(number, values.GetValueOrDefault("sealNumber"), values.GetValueOrDefault("containerType"));

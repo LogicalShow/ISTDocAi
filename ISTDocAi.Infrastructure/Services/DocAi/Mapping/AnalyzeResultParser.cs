@@ -33,7 +33,8 @@ public static class AnalyzeResultParser
                     if (item.TryGetProperty("valueObject", out var obj) && obj.TryGetProperty(ContainerName("containerNumber", options.ContainerNumberField), out var number)
                         && ReadField(number, pages) is { } parsed)
                     {
-                        var sealField = obj.TryGetProperty(ContainerName("sealNumber", options.SealNumberField), out var seal) ? ReadField(seal, pages) : null;
+                        var sealField = obj.TryGetProperty(ContainerName("sealNumber", options.SealNumberField), out var seal)
+                            ? SealNumberNormalizer.Normalize(ReadField(seal, pages)) : null;
                         var split = ContainerNumberSuffixSplitter.Split(parsed, sealField, Extra("containerType"));
                         containers.Add(new(split.Number, sealField, split.Type, Extra("packages"), Extra("grossWeightKg"), Extra("measurementCbm")));
                         ExtractedField? Extra(string key) => options.ContainerFieldMap.TryGetValue(key, out var name) && obj.TryGetProperty(name, out var value) ? ReadField(value, pages) : null;

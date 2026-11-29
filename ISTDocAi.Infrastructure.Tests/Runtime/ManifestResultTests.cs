@@ -35,6 +35,30 @@ public sealed class ManifestResultTests
     }
 
     [Test]
+    public void Normalizes_labeled_seal_in_manifest_container_row()
+    {
+        const string json = """
+            {"pages":[{}],"documents":[{"fields":{
+              "Containers":{"valueArray":[{"valueObject":{
+                "ContainerNo":{"valueString":"CSKU8653579/3006275","confidence":0.99},
+                "SealNo":{"valueString":"/SEAL#3006275,","content":"/SEAL#3006275,","confidence":0.96}
+              }}]}
+            }}]}
+            """;
+        var profile = new AnalyzeResultMappingProfile
+        {
+            ContainersField = "Containers",
+            ContainerFieldMap = new() { ["containerNumber"] = "ContainerNo", ["sealNumber"] = "SealNo" }
+        };
+        var parsed = ManifestAnalyzeResultParser.Parse(json, null, "m", profile);
+        var fields = Assert.Single(parsed.Containers).Fields;
+        Assert.Equal("3006275", fields["sealNumber"].Value);
+        Assert.Equal("/SEAL#3006275,", fields["sealNumber"].RawText);
+        Assert.Equal("CSKU8653579", fields["containerNumber"].Value);
+        Assert.Equal(.99, fields["containerNumber"].Confidence);
+    }
+
+    [Test]
     public void Spaced_container_associates_once_and_preserves_printed_text()
     {
         const string json = """

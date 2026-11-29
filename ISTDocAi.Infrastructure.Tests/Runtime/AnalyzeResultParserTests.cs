@@ -38,6 +38,33 @@ public sealed class AnalyzeResultParserTests
         PortAssert.Contains(result.Flags, f => f.Reason == FlagReasons.LowConfidence && f.Field.Contains("containerNumber"));
     }
 
+    [TestCase("CSKU8653579", null)]
+    [TestCase("CSKU8653579/3006275", "CSKU8653579/3006275")]
+    public void Normalizes_labeled_seal_before_matching_container_suffix(string containerValue, string? expectedRawNumber)
+    {
+        var json = """
+            {"pages":[{}],"documents":[{"fields":{
+              "Containers":{"valueArray":[{"valueObject":{
+                "ContainerNo":{"valueString":"CONTAINER_VALUE","confidence":0.99},
+                "SealNo":{"valueString":"/SEAL#3006275,","content":"/SEAL#3006275,","confidence":0.96}
+              }}]}
+            }}]}
+            """.Replace("CONTAINER_VALUE", containerValue, StringComparison.Ordinal);
+        var profile = new AnalyzeResultMappingProfile
+        {
+            ContainersField = "Containers",
+            ContainerFieldMap = new() { ["containerNumber"] = "ContainerNo", ["sealNumber"] = "SealNo" }
+        };
+        var parsed = AnalyzeResultParser.Parse(json, "BL", null, "m", profile);
+        var container = PortAssert.Single(parsed.Containers);
+        PortAssert.Equal("3006275", container.SealNumber!.Value);
+        PortAssert.Equal("/SEAL#3006275,", container.SealNumber.RawText);
+        PortAssert.Equal("CSKU8653579", container.ContainerNumber.Value);
+        PortAssert.Equal(expectedRawNumber, container.ContainerNumber.RawText);
+        PortAssert.Equal(.99, container.ContainerNumber.Confidence);
+        PortAssert.Null(container.ContainerType);
+    }
+
     [Test]
     public void Spaced_container_maps_through_model_mapper_with_original_text()
     {
