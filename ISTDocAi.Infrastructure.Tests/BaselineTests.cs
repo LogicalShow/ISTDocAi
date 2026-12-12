@@ -44,7 +44,7 @@ public sealed class BaselineTests
     {
         var script = Script();
         Assert.That(script, Does.Contain("20261101000000_InitialSchema"));
-        Assert.That(script, Does.Contain("10.0.13"));
+        Assert.That(script, Does.Contain("10.0.16"));
         Assert.That(script, Does.Not.Contain("ROLLBACK IMMEDIATE"));
         foreach (var file in new[] { "InitialSchema.sql", "InitialRoles.sql" })
             foreach (var batch in SqlBatchReader.Split(SqlBatchReader.ReadResource(file)))

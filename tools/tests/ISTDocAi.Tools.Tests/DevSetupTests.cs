@@ -75,7 +75,8 @@ public sealed class DevSetupSqlTests : GuardedToolTests
         builder.InitialCatalog=databases[1]; company=builder.ConnectionString;
         using var db=new DocAiDbContext(new DbContextOptionsBuilder<DocAiDbContext>().UseSqlServer(service,sql=>sql.CommandTimeout(300)).Options);
         await db.Database.MigrateAsync();
-        await Execute(company,"CREATE TABLE dbo.Customers(ID int PRIMARY KEY); CREATE TABLE dbo.Defaults(ID int PRIMARY KEY,CompanyName nvarchar(200),UnEditableCompanyName nvarchar(200)); INSERT dbo.Defaults VALUES(1,N'Disposable company',N'UNF');");
+        // The kit tables the AI document install script requires (see tools/sql/kit/CreateAIDocumentTables.sql).
+        await Execute(company,"CREATE TABLE dbo.Customers(ID int PRIMARY KEY); CREATE TABLE dbo.Ports(ID int PRIMARY KEY); CREATE TABLE dbo.Users(ID int PRIMARY KEY); CREATE TABLE dbo.Operations(ID bigint PRIMARY KEY,MasterOperationID bigint NULL,BLType int NULL,HouseNumber nvarchar(50) NULL); CREATE TABLE dbo.Defaults(ID int PRIMARY KEY,CompanyName nvarchar(200),UnEditableCompanyName nvarchar(200)); INSERT dbo.Defaults VALUES(1,N'Disposable company',N'UNF');");
     }
     [TearDown]
     public async Task Cleanup()
@@ -97,20 +98,30 @@ public sealed class DevSetupSqlTests : GuardedToolTests
     private static async Task Execute(string cs,string sql)
     { using var c=new SqlConnection(cs); await c.OpenAsync(); using var cmd=new SqlCommand(sql,c){CommandTimeout=300}; await cmd.ExecuteNonQueryAsync(); }
     [Test]
-    public async Task Kit_status_constraint_upgrades_old_shape_and_replays()
+    public async Task Kit_tables_replay_and_accept_cancelled_status()
     {
         var sql = KitDatabase.Sql("FWD", "UNF");
         await Execute(company, sql);
-        await Execute(company, "ALTER TABLE dbo.AIDocumentExtraction DROP CONSTRAINT CK_AIDocumentExtraction_ExtractionStatus; ALTER TABLE dbo.AIDocumentExtraction WITH CHECK ADD CONSTRAINT CK_AIDocumentExtraction_ExtractionStatus CHECK (ExtractionStatus IN ('Pending', 'Submitted', 'Completed', 'Failed')); ");
         await Execute(company, sql);
+        await Execute(company, "INSERT dbo.AIDocumentExtractions(ID, ExtractionStatus, RequestedDocumentTypeCode, StoredFileName, OriginalFileName, FileSha256) VALUES(NEWID(), 'Cancelled', 'AUTO', 'fixture.pdf', N'fixture.pdf', CONVERT(binary(32), 1));");
         await Execute(company, sql);
-        await Execute(company, "INSERT dbo.AIDocumentExtraction(ID, ExtractionStatus, RequestedDocumentTypeCode, StoredFileName, OriginalFileName, FileSha256) VALUES(NEWID(), 'Cancelled', 'AUTO', 'fixture.pdf', N'fixture.pdf', CONVERT(binary(32), 1));");
         using var c = new SqlConnection(company); await c.OpenAsync();
-        using var cmd = new SqlCommand("SELECT COUNT(*) FROM dbo.AIDocumentExtraction WHERE ExtractionStatus = 'Cancelled'; SELECT COUNT(*) FROM sys.check_constraints WHERE name = 'CK_AIDocumentExtraction_ExtractionStatus' AND is_disabled = 0 AND is_not_trusted = 0;", c);
+        using var cmd = new SqlCommand("SELECT COUNT(*) FROM dbo.AIDocumentExtractions WHERE ExtractionStatus = 'Cancelled'; SELECT COUNT(*) FROM sys.check_constraints WHERE name = 'CK_AIDocumentExtractions_ExtractionStatus' AND is_disabled = 0 AND is_not_trusted = 0;", c);
         using var reader = await cmd.ExecuteReaderAsync();
         Assert.That(await reader.ReadAsync(), Is.True); Assert.That(reader.GetInt32(0), Is.EqualTo(1));
         Assert.That(await reader.NextResultAsync(), Is.True); Assert.That(await reader.ReadAsync(), Is.True);
         Assert.That(reader.GetInt32(0), Is.EqualTo(1));
+    }
+    [Test]
+    public async Task Kit_tables_refuse_old_singular_table_without_changes()
+    {
+        await Execute(company, "CREATE TABLE dbo.AIDocumentExtraction(ID uniqueidentifier NOT NULL PRIMARY KEY);");
+        var error = Assert.ThrowsAsync<SqlException>(() => Execute(company, KitDatabase.Sql("FWD", "UNF")))!;
+        Assert.That(error.Number, Is.EqualTo(50003));
+        Assert.That(error.Message, Does.StartWith("dbo.AIDocumentExtraction (the old singular table) exists."));
+        using var c = new SqlConnection(company); await c.OpenAsync();
+        using var cmd = new SqlCommand("SELECT COUNT(*) FROM sys.objects WHERE name IN ('DocAiIdentity','AIDocumentExtractions','AIDocumentBills','CustomerAliases','PortAliases');", c);
+        Assert.That((int)(await cmd.ExecuteScalarAsync())!, Is.EqualTo(0));
     }
 
     private async Task<string> Snapshot()

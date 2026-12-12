@@ -8,7 +8,7 @@ namespace ISTDocAi.Infrastructure.Startup.DatabaseMigration.DocAi;
 public sealed class LegacySchemaAdopter
 {
     public const string MigrationId = "20261101000000_InitialSchema";
-    public const string ProductVersion = "10.0.13";
+    public const string ProductVersion = "10.0.16";
 
     // Caller holds the session-owned initialization lock on master throughout this operation.
     public async Task AdoptAsync(SqlConnection connection, int commandTimeout, CancellationToken ct)

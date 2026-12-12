@@ -47,7 +47,7 @@ public static class CompanyIdentityCheck
     public static IdentityDecision Decide(CompanyIdentity row, string product, string tenant)
     {
         var expected = Codes.ConsumerCode(product, tenant);
-        if (row.ConsumerCode is null) return new(false, $"Run db/docai/10d_docai_identity.sql on the company database with ProductCode {product} and TenantCode {tenant}.");
+        if (row.ConsumerCode is null) return new(false, $"Run `ISTDocAi.KitSetup.exe database --product {product} --tenant {tenant}` on the company database.");
         if (row.ConsumerCode != expected) return new(false, "This company database is " + Codes.Text(row.ConsumerCode, "database consumer code", 30) + ". Select the correct company database.");
         return new(true, $"Company database {Codes.Text(row.Database, "database name", 128)} ({Codes.Text(row.Company ?? "unknown", "company name", 200)}) is {expected}");
     }

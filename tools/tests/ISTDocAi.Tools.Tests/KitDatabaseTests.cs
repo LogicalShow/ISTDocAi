@@ -36,13 +36,18 @@ public sealed class KitDatabaseTests
         return (SqlException)typeof(SqlException).GetMethod("CreateException", BindingFlags.Static | BindingFlags.NonPublic, [typeof(SqlErrorCollection), typeof(string)])!.Invoke(null, [errors, "10"])!;
     }
     [Test]
-    public void Cancelled_status_and_idempotent_checked_upgrade_are_embedded()
+    public void Embedded_sql_uses_kit_names_and_refuses_old_tables()
     {
+        // The full schema is compared with the kit's InstallBillWorkflow.sql by Kit-NonCode DocAiSchemaParity.test.cs.
         var sql = KitDatabase.Sql("FWD", "UNF");
-        Assert.That(sql, Does.Contain("'Pending', 'Submitted', 'Completed', 'Failed', 'Cancelled'"));
-        Assert.That(sql, Does.Contain("definition NOT LIKE '%''Cancelled''%'"));
-        Assert.That(sql, Does.Contain("DROP CONSTRAINT CK_AIDocumentExtraction_ExtractionStatus"));
-        Assert.That(sql, Does.Contain("WITH CHECK ADD CONSTRAINT CK_AIDocumentExtraction_ExtractionStatus"));
+        Assert.That(sql, Does.Contain("CREATE TABLE dbo.AIDocumentExtractions"));
+        Assert.That(sql, Does.Contain("CONSTRAINT CK_AIDocumentExtractions_ExtractionStatus CHECK (ExtractionStatus IN ('Pending', 'Submitted', 'Completed', 'Failed', 'Cancelled'))"));
+        Assert.That(sql, Does.Contain("CREATE TABLE dbo.PortAliases"));
+        Assert.That(sql, Does.Contain("IX_Operations_BillWorkflow_HouseNumber"));
+        Assert.That(sql, Does.Contain("THROW 50003, 'dbo.AIDocumentExtraction (the old singular table) exists."));
+        Assert.That(sql, Does.Contain("THROW 50003, 'dbo.AIDocumentBills has the old review shape"));
+        Assert.That(sql, Does.Not.Contain("CK_AIDocumentExtraction_"));
+        Assert.That(sql, Does.Not.Match(@"(?m)^\s*GO\s*$"));
     }
 
     [Test]

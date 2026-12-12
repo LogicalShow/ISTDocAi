@@ -51,6 +51,7 @@ public sealed class GoldenParityTests
         var root = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "ISTDocAi.sln"))) root = root.Parent;
         Assert.That(root, Is.Not.Null);
+        // migration-history.json's hash was updated 2026-12-11 for EF Core 10.0.16: its five ProductVersion values only.
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(Fixture("copied-file-hashes.json")));
         foreach (var row in manifest.RootElement.EnumerateArray())
         {
@@ -115,6 +116,10 @@ public sealed class GoldenParityTests
                     text = text.Remove(start, end - start);
                     text = text.Replace("                    b.Property<DateTime?>(\"CancelRequestedAtUtc\")\r\n                        .HasColumnType(\"datetime2(3)\")\r\n                        .HasColumnOrder(16);\r\n\r\n", "", StringComparison.Ordinal);
                 }
+                // NuGet security update 2026-12-11 (EF Core 10.0.13 -> 10.0.16): only the stamped history ProductVersion changes,
+                // so an adopted legacy database records the same version EF writes for the migrations it applies.
+                if (row.GetProperty("source").GetString() == "src/DocAi.Database/LegacySchemaAdopter.cs")
+                    text = text.Replace("public const string ProductVersion = \"10.0.16\";", "public const string ProductVersion = \"10.0.13\";", StringComparison.Ordinal);
                 // Stage 5d adds schema metadata in a separate partial; preserve the frozen context-shell hash.
                 if (row.GetProperty("source").GetString() == "src/DocAi.Database/DocAiDbContext.cs")
                     text = text.Replace("sealed partial class DocAiDbContext", "sealed class DocAiDbContext", StringComparison.Ordinal);

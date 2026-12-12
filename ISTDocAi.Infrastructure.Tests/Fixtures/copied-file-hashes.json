@@ -45,7 +45,7 @@
   },
   {
     "file": "ISTDocAi.Infrastructure.Tests/Fixtures/migration-history.json",
-    "sha256": "e67f429b77c3ebe463b6e9fa135fb40ed2a823c4260155d6a6c600cbcae9473f"
+    "sha256": "23a92e4575db6f68532ed17f81144feac58adb54870a54d8bdac9ca1ab93c3b2"
   },
   {
     "file": "ISTDocAi.Infrastructure.Tests/Fixtures/initializer-events.json",

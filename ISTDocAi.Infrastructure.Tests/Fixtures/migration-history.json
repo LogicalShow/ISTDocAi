@@ -1,22 +1,22 @@
 [
   {
     "migrationId": "20261101000000_InitialSchema",
-    "productVersion": "10.0.13"
+    "productVersion": "10.0.16"
   },
   {
     "migrationId": "20261103000000_ModelMappingProfiles",
-    "productVersion": "10.0.13"
+    "productVersion": "10.0.16"
   },
   {
     "migrationId": "20261115000000_JobCancellation",
-    "productVersion": "10.0.13"
+    "productVersion": "10.0.16"
   },
   {
     "migrationId": "20261116000000_AzurePriceRefresh",
-    "productVersion": "10.0.13"
+    "productVersion": "10.0.16"
   },
   {
     "migrationId": "20261118090316_RemoveDocAiRoles",
-    "productVersion": "10.0.13"
+    "productVersion": "10.0.16"
   }
 ]
