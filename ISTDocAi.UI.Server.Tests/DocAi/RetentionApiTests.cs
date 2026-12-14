@@ -36,6 +36,9 @@ internal sealed class RetentionApiTests
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(path)).StatusCode);
         await db.Execute("UPDATE dbo.Jobs SET CompletedAtUtc=DATEADD(month,-14,SYSUTCDATETIME())");
         await db.Store.RunAsync(default);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(path)).StatusCode); // kept by default
+        db.Store.RetentionOptions.DeleteOldResults = true;
+        await db.Store.RunAsync(default);
         Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(path)).StatusCode);
     }
 }

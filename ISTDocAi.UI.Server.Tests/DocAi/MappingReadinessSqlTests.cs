@@ -71,7 +71,7 @@ internal sealed class MappingReadinessSqlTests : GuardedDeploymentTests
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health/ready")).StatusCode);
     }
     [Test, Category("Sql")]
-    public async Task Fresh_server_model_SQL_makes_Sql_readiness_200()
+    public async Task Fresh_server_is_ready_with_its_initial_models_and_no_manual_SQL()
     {
         await using var fresh = new DisposableDatabase();
         var gate = new DatabaseReadiness();
@@ -79,10 +79,7 @@ internal sealed class MappingReadinessSqlTests : GuardedDeploymentTests
         await initializer.StartAsync(default);
         await initializer.ExecuteTask!.WaitAsync(TimeSpan.FromMinutes(16));
         Assert.Equal(DatabaseReadinessState.Ready, gate.Status.State);
-        Assert.Equal("0", await fresh.ScalarTarget("SELECT COUNT(*) FROM dbo.ModelRegistry", default));
-        var sql = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory,"Fixtures","Sql","mapping-readiness-models.sql"));
-        await fresh.ExecuteBatches(System.Text.RegularExpressions.Regex.Split(sql, @"^\s*GO\s*$",
-            System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.IgnoreCase).Where(b => !string.IsNullOrWhiteSpace(b)), default);
+        Assert.Equal("3", await fresh.ScalarTarget("SELECT COUNT(*) FROM dbo.ModelRegistry WHERE Status='Active'", default));
         using var factory = new Factory(fresh.ConnectionString);
         using var client = factory.Client(null);
         Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health/ready")).StatusCode);

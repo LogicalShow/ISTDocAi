@@ -10,6 +10,10 @@ public static class RangeReports
 {
     public const string BalanceNote = "Balances are ledger balances from recorded top-ups and charges; pages reserved by documents still processing are not included.";
     public const string DocumentsNote = "Documents = charged processing runs.";
+    public const string NoFileName = "Not recorded";
+    public const string MoreDocumentsNote = "Showing first 1000 documents; full list in the CSV export.";
+    // Kits before December 2026 sent every file with the name "document".
+    private static void NameFile(JsonNode document) => document["fileName"] = document["fileName"]?.ToString().Trim() is { } name and not ("" or "document") ? name : NoFileName;
     public static DateTime Utc(JsonNode? value) => DateTime.Parse(value?.ToString() ?? throw new ArgumentException("Missing report timestamp."), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal);
     public static JsonNode Statement(JsonNode input, ReportPeriod period)
     {
@@ -24,6 +28,8 @@ public static class RangeReports
         // FOR JSON yields NULL for an empty subquery; expose empty arrays so JSON consumers see a stable shape.
         report["movements"] ??= new JsonArray();
         report["usageByHour"] ??= new JsonArray();
+        report["documents"] ??= new JsonArray();
+        foreach (var document in report["documents"]!.AsArray()) NameFile(document!);
         var daily = new SortedDictionary<string, (long Runs, long Pages)>(StringComparer.Ordinal);
         foreach (var hour in report["usageByHour"] as JsonArray ?? [])
         {
@@ -34,14 +40,21 @@ public static class RangeReports
         report["dailyUsage"] = new JsonArray(daily.Select(x => (JsonNode)new JsonObject { ["date"] = x.Key, ["runs"] = x.Value.Runs, ["pages"] = x.Value.Pages }).ToArray());
         return report;
     }
-    public static JsonNode DocumentRow(Dictionary<string, object?> row) => Reports.Normalize(JsonSerializer.SerializeToNode(row)!, true, range: true);
+    public static JsonNode DocumentRow(Dictionary<string, object?> row)
+    {
+        var document = Reports.Normalize(JsonSerializer.SerializeToNode(row)!, true, range: true);
+        NameFile(document);
+        return document;
+    }
+    // The byte order mark makes Excel read Arabic file names correctly.
+    internal static readonly Encoding CsvEncoding = new UTF8Encoding(true);
     private static string Cell(string text) => Reports.CsvCell(text.Length > 0 && text[0] is '-' or '\n' ? "'" + text : text);
-    public static string CsvHeader(ReportPeriod period) => string.Join(',', new[] { "Time (" + period.ZoneName + ")", "Time (UTC)", "Pages", "Document type", "Reason", "Job id", "Run" }.Select(Cell));
+    public static string CsvHeader(ReportPeriod period) => string.Join(',', new[] { "Time (" + period.ZoneName + ")", "Time (UTC)", "File name", "Pages", "Document type", "Reason", "Job id", "Run" }.Select(Cell));
     public static string CsvRow(JsonNode input, ReportPeriod period)
     {
         var row = Reports.Normalize(input, true, range: true);
         var utc = Utc(row["recordedAtUtc"]);
-        return string.Join(',', new[] { period.LocalTime(utc), utc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), row["pages"]?.ToString() ?? "", row["resolvedDocumentTypeCode"]?.ToString() ?? "", row["runReason"]?.ToString() ?? "", row["jobId"]?.ToString() ?? "", row["runNo"]?.ToString() ?? "" }.Select(Cell));
+        return string.Join(',', new[] { period.LocalTime(utc), utc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), row["fileName"]?.ToString() ?? NoFileName, row["pages"]?.ToString() ?? "", row["resolvedDocumentTypeCode"]?.ToString() ?? "", row["runReason"]?.ToString() ?? "", row["jobId"]?.ToString() ?? "", row["runNo"]?.ToString() ?? "" }.Select(Cell));
     }
     // The destination is only changed after the reader and writer both finish successfully.
     public static async Task<long> CsvFile(string path, bool force, ReportPeriod period, Func<Func<Dictionary<string, object?>, Task>, Task> read)
@@ -52,7 +65,7 @@ public static class RangeReports
         long count = 0;
         try
         {
-            await using (var writer = new StreamWriter(new FileStream(temporary, FileMode.CreateNew, FileAccess.Write), new UTF8Encoding(false)))
+            await using (var writer = new StreamWriter(new FileStream(temporary, FileMode.CreateNew, FileAccess.Write), CsvEncoding))
             {
                 writer.NewLine = "\r\n";
                 await writer.WriteLineAsync(CsvHeader(period));

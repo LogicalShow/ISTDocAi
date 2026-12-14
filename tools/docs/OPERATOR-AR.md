@@ -9,13 +9,17 @@ pages documents-by-date --consumer CODE --from YYYY-MM-DD --to YYYY-MM-DD --time
 
 الأمرين بيقبلوا `--sql-server SERVER --database DATABASE --trust-server-certificate` وبيقرؤوا قاعدة البيانات بس. المنطقة الزمنية إجبارية كل مرة: `egypt` لتوقيت مصر بقواعد التوقيت الصيفي، أو `saudi` لتوقيت السعودية. التاريخين شاملين بصيغة `yyyy-MM-dd`، والبداية لازم ما تكونش بعد النهاية، وأقصى فترة 3660 يوم شاملين الطرفين. التواريخ المستقبلية مسموحة. بداية الفترة منتصف الليل المحلي ونهايتها منتصف الليل بعد يوم النهاية؛ الحد النهائي مش داخل الفترة. منتصف الليل غير الموجود بيتحول لأول لحظة صحيحة، والمتكرر بيتاخد منه توقيت UTC الأسبق.
 
-من قائمة تقارير العميل اختار 1 للكشف بالتواريخ أو 2 للمستندات بالتواريخ؛ 3 و4 هما تقارير الشحنات القديمة، و5 تقرير واجهة الخدمة. الأداة بتسأل كود العميل ثم المنطقة الزمنية ثم تاريخ البداية والنهاية، والنهاية افتراضيًا النهارده في المنطقة المختارة. الإدخال الغلط بيتسأل تاني. اسم الملف الافتراضي تحت `Documents\ISTDocAi` هو `<consumer>-statement-<from>-to-<to>.pdf` أو `<consumer>-documents-<from>-to-<to>.csv`، وبعده الاتصال لو مش محفوظ. مفيش اختيار تشغيل أو توليد سكريبت للقراءة دي.
+من قائمة تقارير العميل اختار 1 للكشف بالتواريخ أو 2 للمستندات بالتواريخ. الاختيار 3 للكشف المُسعّر بالتواريخ، و4 و5 لتقارير الشحنات، و6 لتقرير واجهة الخدمة. الأداة بتسأل كود العميل ثم المنطقة الزمنية ثم تاريخ البداية والنهاية، والنهاية افتراضيًا النهارده في المنطقة المختارة. الإدخال الغلط بيتسأل تاني. اسم الملف الافتراضي تحت `Documents\ISTDocAi` هو `<consumer>-statement-<from>-to-<to>.pdf` أو `<consumer>-documents-<from>-to-<to>.csv`، وبعده الاتصال لو مش محفوظ. مفيش اختيار تشغيل أو توليد سكريبت للقراءة دي.
 
 الكشف فيه الفترة المحلية وUTC والأرصدة والحركات والاستخدام اليومي. الرصيد من الشحنات والتعديلات والعكس والاستخدام المسجل؛ الصفحات المحجوزة لمستندات لسه بتتعالج مش داخلة. المستندات معناها مرات المعالجة اللي اتحاسبت. الحركات بتقف عند أول 1000 مع تنبيه، والأرصدة بتفضل كاملة. CSV بيكتب تدريجيًا لملف مؤقت وبيستبدل الملف النهائي بعد اكتمال القراءة؛ الفشل بيمسح المؤقت ويحافظ على الملف القديم. JSON بيرفض أكتر من 10000 صف وبيطلب CSV. عدم تحديد ملف معناه JSON. الخيارات `--generate-sql` و`--grant-id` و`--audience` مرفوضة للأمرين دول. `--force` مطلوب لاستبدال ملف موجود.
 
+**أسامي الملفات:** التقارير `1` و`2` و`3` من قائمة تقارير العميل بتعرض اسم كل ملف في عمود `File name`، عشان العميل يعرف أنهي ملفات اتحسبت عليه. ملفات PDF بتعرض أول 1000 ملف، والقائمة الكاملة في CSV. لو مكتوب `Not recorded` يبقى الملف اتبعت من نسخة كيت قديمة ماكانتش بتبعت الاسم. لو نفس الملف اترفع تاني باسم مختلف، بيفضل أول اسم. الإيموجي واللغات اللي خط Arial مش بيدعمها، زي الصيني، بتظهر `?` في PDF. تقارير الشحنات `4` و`5` وتقرير الواجهة `6` مفيهاش أسامي.
+
 ## القائمة التفاعلية
 
-دبل كليك على الأداة أو شغّلها من غير أوامر عشان تفتح القائمة. كود العميل واتصال قاعدة البيانات بيتحفظوا طول الجلسة. كل قائمة فرعية فيها 0 للرجوع؛ و0 في القائمة الرئيسية للخروج. بعد العملية اضغط إدخال عشان ترجع لنفس القائمة. لو الإدخال خلص، الأداة بتقفل بهدوء.
+الأداة للشغل اليومي على خدمة DocAi، زي الصفحات والرصيد والتقارير والموديلات. مش بتثبّت الخدمة، ومش محتاجة تفتحها كمسؤول. دبل كليك أو شغّلها من غير أوامر عشان تفتح القائمة بالأرقام. مفيش ترتيب ثابت للشغل، والأداة بتسألك عن اتصال SQL أول مرة عملية تحتاجه. على سيرفر جديد، بعد التثبيت بـ ServerSetup، اختار `4` وبعدها `9` لتسجيل أول مجموعة موديلات. لترقية موديل اختار `4` وبعدها `2`. أوامر السطر لسه متاحة.
+
+كود العميل واتصال قاعدة البيانات بيتحفظوا طول الجلسة. كل قائمة فرعية فيها 0 للرجوع، و0 في القائمة الرئيسية للخروج. بعد العملية اضغط إدخال عشان ترجع لنفس القائمة. لو الإدخال خلص، الأداة بتقفل بهدوء.
 
 ```text
 1) الصفحات والرصيد
@@ -28,12 +32,15 @@ pages documents-by-date --consumer CODE --from YYYY-MM-DD --to YYYY-MM-DD --time
 2) تقارير العميل
    1) كشف العميل بالتواريخ بصيغة PDF
    2) مستندات العميل بالتواريخ بصيغة CSV
-   3) كشف العميل حسب الشحنة بصيغة PDF
-   4) مستندات العميل حسب الشحنة بصيغة CSV
-   5) تقرير العميل من واجهة الخدمة بملف أسرار الحزمة
+   3) كشف مُسعّر بالتواريخ بصيغة PDF أو CSV
+   4) كشف العميل حسب الشحنة بصيغة PDF
+   5) مستندات العميل حسب الشحنة بصيغة CSV
+   6) تقرير العميل من واجهة الخدمة بملف أسرار الكيت
 3) تقارير الشركة الداخلية
-   1) التقرير الداخلي بصيغة PDF
-   2) المستندات بتكلفة أزور بصيغة CSV
+   1) تكلفة أزور لكل صفحة بالتواريخ بصيغة PDF أو CSV
+   2) التقرير الداخلي حسب الشحنة بصيغة PDF
+   3) المستندات حسب الشحنة بتكلفة أزور بصيغة CSV
+   4) أسعار أزور للقراءة بس
 4) الموديلات
    1) عرض الموديلات النشطة
    2) ترقية موديل خطوة بخطوة
@@ -41,16 +48,15 @@ pages documents-by-date --consumer CODE --from YYYY-MM-DD --to YYYY-MM-DD --time
    4) تجهيز مسودة ربط من غير تفعيل
    5) إعادة فحص مسودة بعد تعديلها
    6) تطبيق ترقية اتراجعت قبل كده — استخدام متقدم
-   7) استبدال ربط موديل شغال — استخدام متقدم
-   8) تسجيل أول موديل بوليصة — لسيرفر جديد بس
-   9) تسجيل أول مجموعة موديلات — لسيرفر جديد بس
-5) التجهيز والإدارة
-   1) منح مجموعات الدليل النشط صلاحيات المشغّل
-   2) إنشاء هوية أزور
-   3) تجديد هوية أزور
-   4) حذف شهادة أزور القديمة
-   5) تجهيز بنية أزور
-   6) تصدير قوالب سكربتات قاعدة البيانات
+   7) إضافة ربط لموديل متسجل — استخدام متقدم
+   8) تسجيل أول موديل بوليصة — بس لو التسجيل التلقائي مقفول
+   9) تسجيل أول مجموعة موديلات — بس لو التسجيل التلقائي مقفول
+5) التجهيز والإدارة — ومنها إنشاء أو تجديد شهادة أزور (PFX)
+   1) إنشاء هوية أزور — شهادة PFX جديدة لهوية جديدة
+   2) تجديد هوية أزور — شهادة PFX جديدة لنفس الهوية
+   3) حذف شهادة أزور القديمة
+   4) تجهيز بنية أزور
+   5) تصدير قوالب سكربتات قاعدة البيانات
 9) عرض كل أوامر سطر الأوامر
 c) تغيير اتصال قاعدة البيانات
 0) خروج
@@ -91,13 +97,13 @@ c) تغيير اتصال قاعدة البيانات
 
 5. **تقرير IST الداخلي:** حدّد `--audience ist` صراحةً مع pages cycles/documents. فيه تقديرات Azure بالدولار USD وعبارة **IST internal — do not send to the customer**. **ممنوع تبعته للعميل.** فاتورة Azure هي المرجع النهائي؛ الصفوف اللي مالهاش سعر مش داخلة في التقدير وبتطلع تحذير. `report customer` دايمًا كشف عميل. الاتصال بالـ API لازم HTTPS origin بشهادة موثوقة، بدون redirects؛ timeout 30 ثانية ومحاولات إضافية بحد أقصى 3 على 429/503 مع Retry-After. المفتاح بيتقرأ من XML ومش بيتبعت للـ renderer. PDF محتاج Arial: `arial.ttf` و`arialbd.ttf`؛ غيابهم يرجّع ACTION NEEDED. المكتبة ثابتة PDFsharp-MigraDoc 6.2.4؛ ممنوع ترقيتها تلقائيًا.
 
-6. **الموديلات:** شغّل بعد اكتمال migrations وبصلاحية `db_owner` على قاعدة DocAi. استخدم دقة اختبار حقيقية وملفات mapping كاملة مراجعة وفيها `ChangeReference`.
+6. **الموديلات:** السيرفر الجديد بيسجّل أول موديلات لوحده (`bl-v4` و `manifest-v4` و `IST-Classifier-v8`)، فمش محتاج `register-set` ولا `register-bl`. الأمرين دول بيبدّلوا الموديلات الشغالة، فاستخدمهم بس لو التسجيل التلقائي مقفول أو للتراجع. شغّل بعد اكتمال migrations وبصلاحية `db_owner` على قاعدة DocAi. استخدم دقة اختبار حقيقية وملفات mapping كاملة مراجعة وفيها `ChangeReference`.
    ```powershell
    ISTDocAi.OperatorTool.exe models register-set --bl-model-id bl-v3 --bl-test-field-accuracy 0.97 --bl-mapping-file reviewed-bl.json --manifest-model-id manifest-v3 --manifest-test-field-accuracy 0.92 --manifest-mapping-file reviewed-manifest.json --classifier-model-id router-v3 --classifier-test-field-accuracy 0.91
    ISTDocAi.OperatorTool.exe models register-bl --model-id bl-v4 --test-field-accuracy 0.98 --mapping-file reviewed-bl.json
    ISTDocAi.OperatorTool.exe models mapping --model-id manifest-v3 --document-type-code MANIFEST --mapping-file reviewed-manifest.json
    ```
-   راجع SQL المعروض وبعدها `yes`. المجموعة الكاملة بتتسجل وتتفعّل في transaction واحدة؛ أي فشل بيرجع المجموعة كلها. BL افتراضيًا minimum accuracy 0.95، والـ router 0.6. الموديل Active وإعادة نفس الـ mapping مابتغيّرش البيانات؛ المحتوى المختلف بيتِرفض. التراجع للـ BL يتم بـ register-bl ورقم الموديل القديم والدقة المقاسة؛ الربط القديم بيفضل محفوظ. تغيير mapping محتاج ModelId جديد، مش تعديل profile موجود.
+   راجع SQL المعروض وبعدها `yes`. المجموعة الكاملة بتتسجل وتتفعّل في transaction واحدة؛ أي فشل بيرجع المجموعة كلها. BL افتراضيًا minimum accuracy 0.95، والـ router 0.6. التراجع للـ BL يتم بـ register-bl ورقم الموديل القديم والدقة المقاسة؛ الربط القديم بيفضل محفوظ. أمر `models mapping` بيضيف ربط لموديل متسجل، والربط بيبقى ثابت بعد إضافته. إعادة نفس الـ mapping مابتغيّرش البيانات، والمحتوى المختلف بيتِرفض. لو محتاج تغيّر ربط الحقول، انسخ الموديل في Azure بـ `ModelId` جديد واختار `2) ترقية موديل خطوة بخطوة` من قائمة الموديلات.
 
 7. **صلاحيات المشغّلين ومسار IT:**
    ```powershell
@@ -115,9 +121,15 @@ ISTDocAi.OperatorTool.exe azure identity create --tenant TENANT_GUID --env dev
 ISTDocAi.OperatorTool.exe azure infra --tenant TENANT_GUID
 ```
 
-الإنشاء بيطلب كلمة سر PFX مرتين بشكل مخفي، ومجلد خاص خارج أي repository؛ الافتراضي `%LOCALAPPDATA%\DocAi\backups`. ملف JSON جنب الـPFX بنفس الاسم، وبيستخدمه ServerSetup وDevSetup. صلاحيات ملف الـPFX للمستخدم الحالي وSYSTEM وAdministrators بس. ابعت الـPFX لمسؤول IT وكلمة السر من قناة مختلفة. الاسم الموجود بيترفض؛ استخدم `--client-id GUID` بس لو قاصد تضيف شهادة للتطبيق الموجود.
+الإنشاء والتجديد موجودين كمان في ServerSetup باختيار `c`، بنفس الأسئلة، عشان اللي شغّال على السيرفر ما يحتاجش أداة تانية.
+
+الإنشاء والتجديد بيسألوا عن مدة الشهادة بالشهور، من 1 لـ 24. Enter يعني 12. في سطر الأوامر: `--months 6`. تاريخ الانتهاء بيظهر في الملخص قبل التأكيد.
+
+الإنشاء بيطلب منك تختار كلمة سر للـPFX وتكتبها مرتين. بتظهر وإنت بتكتبها، وأول ما تدوس Enter بتتحوّل لنجوم. لو المرتين مختلفين بيسألك تاني. احفظها، لأنها مش بترجع لو ضاعت. وبيطلب مجلد خاص خارج أي repository؛ الافتراضي `%LOCALAPPDATA%\DocAi\backups`. ملف JSON جنب الـPFX بنفس الاسم، وبيستخدمه ServerSetup وDevSetup. صلاحيات ملف الـPFX للمستخدم الحالي وSYSTEM وAdministrators بس. ابعت الـPFX لمسؤول IT وكلمة السر من قناة مختلفة. الاسم الموجود بيترفض؛ استخدم `--client-id GUID` بس لو قاصد تضيف شهادة للتطبيق الموجود.
 
 `azure infra` بيعرض الاشتراكات ويطلب resource group والموقع (الافتراضي francecentral)، dev أو prod، هوية التطبيق أو service principal object id، اسم ومجموعة DI الموجود، مجموعات SQL والمطورين، التنبيهات والميزانية وتاريخ بدايتها وpurge protection. وضع الاستضافة ثابت `onPremises`. راجع ملخص what-if قبل التأكيد؛ الموارد لها تكلفة. الميزانية للتنبيه ومش سقف للصرف. تفعيل purge protection نهائي. البرنامج بيحفظ outputs JSON بدون مفاتيح في المسار اللي تختاره؛ استخدمه مع ServerSetup `package`. لو المجموعة مش موجودة، إنشاء المجموعة له تأكيد منفصل حتى مع `--yes`.
+
+بعد الإنشاء أو التجديد الأداة بتكتب `NEXT STEP`: هوية `prod` تروح لجهاز البناء (ServerSetup `1`)، بعد ما تشغّل `4` (Azure infrastructure) للهوية دي، وهوية `dev` لجهاز كل مطوّر (DevSetup `1`)، والتجديد لسيرفر DocAi (ServerSetup `7`).
 
 التجديد السنوي قبل انتهاء الشهادة بـ30 يوم على الأقل:
 
@@ -201,7 +213,7 @@ Exit code: 0 لـGREEN/BLUE/WHITE، و2 لـYELLOW المحتاج acknowledgemen
 report azure-cost --from YYYY-MM-DD --to YYYY-MM-DD --time-zone egypt|saudi [--consumer CODE] [--pdf FILE | --csv FILE | --json] [--force] [--sql-server SERVER --database DB --trust-server-certificate]
 ```
 
-IST internal ? do not send to the customer. Omit consumer for all customers. No audience or SQL-script option. Menu: IST reports ? 1) Azure cost per page by dates (PDF or CSV), 2) IST internal report by top-up (PDF), 3) IST documents with Azure cost by top-up (CSV), 0) Back. The time zone is requested every time.
+IST internal — do not send to the customer. Omit consumer for all customers. No audience or SQL-script option. Menu: IST reports → 1) Azure cost per page by dates (PDF or CSV), 2) IST internal report by top-up (PDF), 3) IST documents with Azure cost by top-up (CSV), 0) Back. The time zone is requested every time.
 
 This is a PAYG list-price ESTIMATE; the Azure invoice is authoritative. Commitment tiers can exceed the estimate; discounts can differ. Charged cohorts use charge recording dates and ALL usage for the same consumer/job/run. Uncharged usage uses occurrence dates and excludes any run with a recorded charge at report time. Frozen costs are retained; missing prices are recovered by usage date when possible. Unresolved pages make per-page values incomplete (*); zero charged pages displays '-'. Totals divide total charged estimated cost by total charged pages. Current price list dates are effective dates, not retrieval timestamps; future prices are shown separately.
 
@@ -216,11 +228,11 @@ All six selection/rate options are required. The rate uses invariant decimal syn
 
 Customer reports menu: 1 date statement PDF; 2 date documents CSV; 3 priced date statement PDF/CSV; 4 top-up statement PDF; 5 top-up documents CSV; 6 service API report; 0 Back. Choice 3 asks for consumer, time zone, dates, currency, rate, format, destination and connection. Zone and currency are selected every time.
 
-?? ????? ?????? ?????? ????? 3? ???? ??????? ??????? ?????????? ?? ?????? ???? ?????? ??? ???. ???????? ????? ????? ????????? ??? ????? ?? ????? ????????? ????? ??? ?????? ??????.
+من قايمة `Customer reports` اختار `3` عشان تطلّع كشف استخدام مُسعّر لفترة. اكتب كود العميل، واختار المنطقة الزمنية وتاريخ البداية والنهاية والعملة (`EGP` أو `USD` أو `SAR`)، واكتب سعر الصفحة. اختار `PDF` أو `CSV` وحدّد مكان حفظ الملف. لو لسه ما اخترتش اتصال SQL في الجلسة، الأداة هتسألك عنه.
 
-### ????? ????? Azure
+### تحديث أسعار Azure
 
-????????? ??????? ????? ????? `"AzurePriceRefresh": { "Enabled": true, "Interval": "12:00:00", "StartupDelay": "00:01:00" }` ??? ??????? ???????. ???? ?????? HTTPS ???? ??? `prices.azure.com` ?? ???? IIS app-pool. ??????? ??????? ???? ?? ????? ?????? ?????? UTC? ??? ??? ??????? ????? ????? ????????? ???????? ???????.
+وقت التثبيت، ServerSetup بيفعّل مهمة فحص أسعار Azure في `appsettings.Production.json` بالإعدادات دي: `"AzurePriceRefresh": { "Enabled": true, "Interval": "12:00:00", "StartupDelay": "00:01:00" }`. المهمة مقفولة في `appsettings.json` الافتراضي. حساب الـ IIS app pool لازم يقدر يتصل بـ `prices.azure.com` عبر HTTPS. لما الفحص يقبل سعر مختلف، بيضيفه في صف جديد يبدأ من أول اليوم اللي بعد حفظه في قاعدة البيانات بتوقيت UTC. صفوف الأسعار الموجودة بتفضل زي ما هي، ولو فيه تعارض مع سعر مجدول الفحص مابيضيفش سعر جديد.
 
 ## متابعة أسعار Azure — قراءة فقط
 

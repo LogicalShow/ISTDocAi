@@ -21,8 +21,8 @@ public sealed record OperatorArguments(string Command, string Action, Dictionary
     public decimal Decimal(string name, decimal fallback) => !Has(name) ? fallback : decimal.TryParse(Get(name), NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value) && value is >= 0 and <= 1 ? value : throw new ArgumentException("--" + name + " must be between 0 and 1.");
     public static OperatorArguments Parse(string[] args)
     {
-        if (args.Length == 0 || args is ["--help"] or ["-h"]) return new("help", "", []);
-        if (args is ["--export-sql", var folder]) return new("export", "", new() { ["export-sql"] = folder });
+        if (args.Length == 0 || args is ["--help"] or ["-h"] or ["--export-sql", "--help" or "-h"]) return new("help", "", []);
+        if (args is ["--export-sql", var folder] && !folder.StartsWith("--", StringComparison.Ordinal)) return new("export", "", new() { ["export-sql"] = folder });
         var command = args[0]; var start = 2;
         var action = args.Length > 1 ? args[1] : "";
         string[] common = ["sql-server", "database", "trust-server-certificate", "generate-sql"];
@@ -123,8 +123,10 @@ public sealed record OperatorArguments(string Command, string Action, Dictionary
 
 public static class OperatorCli
 {
-    public const string Help = """
-        ISTDocAi.OperatorTool.exe — Windows authentication, asInvoker
+    internal const string MappingUpgradeHint = "To change field mapping, copy the model in Azure under a new model ID and use 2) Upgrade a model (guided).";
+
+    public const string Help = OperatorMenu.Purpose + "\n" + OperatorMenu.Steps + "\n\n" + """
+        ISTDocAi.OperatorTool.exe - Windows authentication, asInvoker
         report customer-price --consumer CODE --from YYYY-MM-DD --to YYYY-MM-DD --time-zone egypt|saudi --price-per-page AMOUNT --currency EGP|USD|SAR [--pdf FILE | --csv FILE | --json] [--company-name NAME] [--force]
         prices show [--json] [--sql-server SERVER] [--database ISTDocAi] [--trust-server-certificate] (read only; no --generate-sql)
         report azure-cost --from YYYY-MM-DD --to YYYY-MM-DD --time-zone egypt|saudi [--consumer CODE] [--pdf FILE | --csv FILE | --json] [--force]
@@ -155,7 +157,7 @@ public static class OperatorCli
           --mapping-file JSON --expected-snapshot TOKEN [--shipping-line LINE] [--minimum-accuracy N] [--min-field-confidence N] [--evidence TEXT]
         models upgrade-classifier --model-id NEW --test-accuracy N --min-confidence N --expected-snapshot TOKEN
           --bill-class-name NAME --manifest-class-name NAME --other-class-name NAME [--bill-shipping-line LINE] [--router-minimum-accuracy N] [--evidence TEXT]
-        models mapping --model-id ID --document-type-code BL|MANIFEST [--mapping-file JSON]
+        models mapping --model-id ID --document-type-code BL|MANIFEST [--mapping-file JSON] (permanent once added; changes need a new model ID and guided upgrade)
         SQL commands: [--sql-server SERVER] [--database ISTDocAi] [--trust-server-certificate]
           [--generate-sql FOLDER] (no connection; existing files are refused)
         --export-sql FOLDER (unchanged operator templates; refuses overwrite)
@@ -169,16 +171,24 @@ public static class OperatorCli
     }
     private static async Task<int> RunCommand(string[] args, IProvisionConsole console, bool? trustServerCertificate = null, bool reportGeneratedFiles = false)
     {
-        if (args.FirstOrDefault() == "azure") return await AzureCli.Run(args, console);
-        try { return await Execute(OperatorArguments.Parse(args), console, trustServerCertificate, reportGeneratedFiles); }
+        if (args.FirstOrDefault() == "azure") return await AzureCli.Run(args, console, AzureInfra.Execute);
+        OperatorArguments? parsed = null;
+        try { parsed = OperatorArguments.Parse(args); return await Execute(parsed, console, trustServerCertificate, reportGeneratedFiles); }
         catch (CliCancelled) { console.WriteLine("CANCELLED: No further action taken."); return 3; }
         catch (ActionNeededException e) { console.WriteLine("ACTION NEEDED: " + e.Message); return 2; }
-        catch (SqlException e) { console.WriteLine(e.Number is >= 50000 and <= 51999 ? "REFUSED: " + e.Message : "REFUSED: SQL operation failed. Check permissions and deployment; details suppressed."); return 1; }
+        catch (SqlException e) { WriteSqlRefusal(console, parsed, e.Number, e.Message); return 1; }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException or JsonException or OverflowException)
         {
             // File/XML/JSON/HTTP exceptions can contain secrets or untrusted response contents.
             console.WriteLine("REFUSED: " + (e is ArgumentException or InvalidOperationException ? e.Message : "Invalid input or file operation failed; details suppressed.")); return 1;
         }
+    }
+    internal static void WriteSqlRefusal(IProvisionConsole console, OperatorArguments? args, int number, string message)
+    {
+        console.WriteLine(number is >= 50000 and <= 51999 ? "REFUSED: " + message : "REFUSED: SQL operation failed. Check permissions and deployment; details suppressed.");
+        if (args is { Command: "models", Action: "mapping" } && number == 51205 &&
+            message.Contains("Conflicting mapping profile content;", StringComparison.Ordinal))
+            console.WriteLine(MappingUpgradeHint);
     }
     private static async Task<int> Execute(OperatorArguments a, IProvisionConsole c, bool? trustServerCertificate = null, bool reportGeneratedFiles = false)
     {

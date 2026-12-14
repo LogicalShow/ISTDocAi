@@ -6,12 +6,12 @@ namespace ISTDocAi.OperatorTool;
 
 public sealed partial class OperatorMenu
 {
-    private static readonly string[] Submenus = [
+    internal static readonly string[] Submenus = [
         "Pages & balance\n1) Balance\n2) Top up pages\n3) Adjust pages (+/-)\n4) Reverse a top-up\n5) Change warning percent\n6) Change mode (Prepaid/Unlimited)\n0) Back",
         "Customer reports\n1) Customer statement by dates (PDF)\n2) Customer documents by dates (CSV)\n3) Customer priced statement by dates (PDF or CSV)\n4) Customer statement by top-up (PDF)\n5) Customer documents by top-up (CSV)\n6) Customer report from the service API (needs kit secrets file)\n0) Back",
         "IST reports\n1) Azure cost per page by dates (PDF or CSV)\n2) IST internal report by top-up (PDF)\n3) IST documents with Azure cost by top-up (CSV)\n4) Azure prices (read only)\n0) Back",
-        "Models\n1) Show active models\n2) Upgrade a model (guided)\n3) Inspect an Azure model (read only)\n4) Draft a mapping only (no activation)\n5) Re-check an edited draft\n6) Apply a reviewed upgrade (advanced)\n7) Replace a model mapping (advanced)\n8) Register first BL model (new server only)\n9) Register first model set (new server only)\n0) Back",
-        "Setup & administration\n1) Create Azure identity\n2) Renew Azure identity\n3) Remove old Azure certificate\n4) Azure infrastructure\n5) Export operator SQL templates\n0) Back"
+        "Models\n1) Show active models\n2) Upgrade a model (guided)\n3) Inspect an Azure model (read only)\n4) Draft a mapping only (no activation)\n5) Re-check an edited draft\n6) Apply a reviewed upgrade (advanced)\n7) Add a mapping to a registered model (advanced)\n8) Register first BL model (only if automatic registration is off)\n9) Register first model set (only if automatic registration is off)\n0) Back",
+        "Setup & administration\n1) Create Azure identity (new certificate PFX)\n2) Renew Azure identity (new certificate PFX for the same identity)\n3) Remove old Azure certificate\n4) Azure infrastructure\n5) Export operator SQL templates\n0) Back"
     ];
 
     public Func<string, Task<JsonNode>>? CycleReader { get; init; }
@@ -220,7 +220,7 @@ public sealed partial class OperatorMenu
             OutputFile(args, choice == "1" ? "pdf" : "csv", $"{consumer}-{(choice == "1" ? "statement" : "documents")}-{period.From:yyyy-MM-dd}-to-{period.To:yyyy-MM-dd}", false);
             SqlArguments(args, false);
         }
-        else if (section == "1" || section == "2" && choice is "4" or "5" || section == "3")
+        else if (section == "1" || section == "2" && choice is "4" or "5" || section == "3" && choice is "2" or "3")
         {
             consumer = Required("Consumer code", consumer);
             var action = section == "1" ? new[] { "status", "topup", "adjust", "reverse", "set-warning", "set-mode" }[int.Parse(choice) - 1] : section == "2" ? choice == "4" ? "cycles" : "documents" : choice == "2" ? "cycles" : "documents";
@@ -250,7 +250,7 @@ public sealed partial class OperatorMenu
             }
             SqlArguments(args, section == "1" && action != "status");
         }
-        else if (section == "2")
+        else if (section == "2" && choice == "6")
         {
             args.AddRange(["report", "customer"]); Need("base-url", "Base URL"); Need("kit-secrets", "Kit secrets file"); Optional("grant-id", "Grant id (prelude/id/empty)");
             if (Yes("Documents? yes/no")) args.Add("--documents");
@@ -260,8 +260,14 @@ public sealed partial class OperatorMenu
         }
         else if (section == "4")
         {
-            var action = choice switch { "1" => "active", "3" => "inspect", "4" => "draft", "5" => "check", "7" => "mapping", "8" => "register-bl", _ => "register-set" };
+            var action = choice switch
+            {
+                "1" => "active", "3" => "inspect", "4" => "draft", "5" => "check",
+                "7" => "mapping", "8" => "register-bl", "9" => "register-set",
+                _ => throw new ArgumentException("Invalid choice. Try again.")
+            };
             args.AddRange(["models", action]);
+            if (action == "mapping") console.WriteLine("An existing mapping cannot be changed. " + OperatorCli.MappingUpgradeHint);
             if (action is "active" or "inspect" or "draft" or "mapping") Need("document-type-code", "Document type (BL/MANIFEST/AUTO)");
             if (action is "inspect" or "draft" or "mapping" or "register-bl") Need("model-id", "Model id");
             if (action is "inspect" or "draft")
@@ -292,21 +298,20 @@ public sealed partial class OperatorMenu
                 Need("bl-model-id", "BL model id"); Need("bl-test-field-accuracy", "BL test accuracy");
                 foreach (var key in new[] { "bl-minimum-accuracy", "bl-min-field-confidence", "bl-mapping-file", "manifest-model-id", "manifest-test-field-accuracy", "manifest-mapping-file", "manifest-min-field-confidence", "classifier-model-id", "classifier-test-field-accuracy", "classifier-min-confidence", "router-minimum-accuracy", "bill-class-name", "manifest-class-name", "other-class-name", "bill-shipping-line" }) Optional(key);
             }
-            if (action is "mapping" or "register-bl" or "register-set") TypedYes(action == "mapping" ? "WARNING: This replaces a live mapping." : "WARNING: Register first models on a new server only.");
+            if (action is "mapping" or "register-bl" or "register-set") TypedYes(action == "mapping" ? "WARNING: This mapping is permanent once added." : "WARNING: A new server registers its first models by itself. This REPLACES the active models. To change a model, use 2) Upgrade a model.");
             if (action != "inspect" && action != "check") SqlArguments(args, action != "draft");
         }
-        else
+        else if (section == "5")
         {
             if (choice == "5") return ["--export-sql", Path.GetFullPath(Required("Output folder", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Documents", "ISTDocAi", "sql", $"templates-{DateTime.Now:yyyyMMdd-HHmmss}")))];
+            if (choice is "1" or "2") return AzureIdentityQuestions.Ask(console, choice == "2", "dev");
             args.Add("azure"); if (choice != "4") args.Add("identity");
-            args.Add(choice switch { "1" => "create", "2" => "renew", "3" => "remove-old", _ => "infra" });
-            if (choice is "2" or "3") Need("client-id", "Client id");
-            if (choice == "3") Need("thumbprint", "Thumbprint");
+            args.Add(choice switch { "3" => "remove-old", "4" => "infra", _ => throw new ArgumentException("Invalid choice. Try again.") });
+            if (choice == "3") { Need("client-id", "Client id"); Need("thumbprint", "Thumbprint"); }
             Optional("tenant");
-            if (choice == "1") Add("env", Required("Environment (dev/prod)", "dev"));
-            if (choice is "1" or "2") { Optional("name"); if (choice == "1") Optional("client-id"); Optional("output"); }
             if (choice == "3") TypedYes("Verify the replacement on the server first");
         }
+        else throw new ArgumentException("Invalid choice. Try again.");
         return args.ToArray();
     }
 }

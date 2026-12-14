@@ -8,4 +8,5 @@ public static class SeederOrder
     public const int ActionTypeSeeder = 50;
     public const int CompanySettingSeeder = 60;
     public const int NotificationSeeder = 70;
+    public const int InitialModelSeeder = 80;
 }

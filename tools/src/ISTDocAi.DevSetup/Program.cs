@@ -1,3 +1,3 @@
 using ISTDocAi.Provisioning;
 using ISTDocAi.DevSetup;
-return await DevSetupRunner.Execute(args, new SetupEnvironment(), new ProvisionConsole());
+return await DevSetupRunner.Start(args, new SetupEnvironment(), new ProvisionConsole());

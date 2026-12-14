@@ -16,7 +16,7 @@ public static class Reports
     // grant-based SQL and kit HTTP customer reports keep their original, narrower allow-list.
     private static readonly HashSet<string> RangeFields = new(StringComparer.Ordinal)
     {
-        "openingBalance", "closingBalance", "independentClosingBalance", "hasMoreMovements", "movements", "recordedAtUtc", "kind", "originalRecordedAtUtc", "originalPages", "usageByHour", "hourUtc", "runs", "dailyUsage", "date", "period", "utcPeriod", "timeZone"
+        "openingBalance", "closingBalance", "independentClosingBalance", "hasMoreMovements", "movements", "recordedAtUtc", "kind", "originalRecordedAtUtc", "originalPages", "usageByHour", "hourUtc", "runs", "dailyUsage", "date", "period", "utcPeriod", "timeZone", "fileName"
     };
     public const string InternalWarning = "IST internal — do not send to the customer";
     private static bool Sensitive(string name) => Regex.IsMatch(name, "usd|cost|price|azure|meter", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -35,7 +35,8 @@ public static class Reports
                 var camel = char.ToLowerInvariant(name[0]) + name[1..];
                 if (customer && ((!CustomerFields.Contains(camel) && !(range && RangeFields.Contains(camel))) || Sensitive(camel))) continue;
                 if (result.ContainsKey(camel)) throw new ArgumentException("Duplicate reporting field.");
-                result[camel] = value is null ? null : Normalize(value, customer, range);
+                // A file name is the customer's own text: "price list.pdf" must not become "[omitted] list.pdf".
+                result[camel] = value is null ? null : range && camel == "fileName" ? value.DeepClone() : Normalize(value, customer, range);
             }
             return result;
         }

@@ -6,12 +6,23 @@ namespace ISTDocAi.Provisioning;
 
 public static class ProvisionRunner
 {
-    public static async Task<int> Run(string[] arguments, bool kit, IProvisionConsole console, ProvisionEnvironment? environment = null)
+    public static Task<int> Run(string[] arguments, bool kit, IProvisionConsole console, ProvisionEnvironment? environment = null) =>
+        SetupFlow.Track(console, SetupFlow.Match(kit ? SetupFlow.KitTool : SetupFlow.ServerTool, arguments), tracked => RunCore(arguments, kit, tracked, environment));
+
+    private static async Task<int> RunCore(string[] arguments, bool kit, IProvisionConsole console, ProvisionEnvironment? environment)
     {
+        var unelevatedStatus = false;
         try
         {
             environment ??= new ProvisionEnvironment();
-            if (kit && arguments is ["--export-sql", var folder]) { KitDatabase.Export(folder); console.WriteLine("DONE SQL exported. DBA: set ProductCode/TenantCode and run on the company database with the kit stopped."); return 0; }
+            if (kit && arguments is ["--export-sql", "--help" or "-h"]) { console.WriteLine(ProvisionHelp.Kit); return 0; }
+            if (kit && arguments is ["--export-sql", var folder] && !folder.StartsWith("--", StringComparison.Ordinal))
+            {
+                KitDatabase.Export(folder);
+                console.WriteLine("DONE SQL exported.");
+                SetupFlow.Show(console, SetupOutcome.KitTablesExported);
+                return 0;
+            }
             var args = CliArguments.Parse(arguments, kit);
             if (args.Help) { console.WriteLine(kit ? ProvisionHelp.Kit : ProvisionHelp.Server); return 0; }
             if (args.Command is not ("status" or "database") && (!OperatingSystem.IsWindows() || !new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator)))
@@ -21,15 +32,24 @@ public static class ProvisionRunner
                 var folderPath = args.Get("path") ?? CliPrompts.Ask(console, "Kit folder (contains Web.config)");
                 var product = Codes.Part(Value(args, console, "product", "ProductCode", "FWD"), "ProductCode");
                 var tenant = Codes.Part(Value(args, console, "tenant", "TenantCode"), "TenantCode");
-                return KitDatabase.Run(environment.Read(Path.Combine(Path.GetFullPath(folderPath.Trim('"')), "Web.config")), product, tenant, args.Yes, environment, console);
+                var result = KitDatabase.Run(environment.Read(Path.Combine(Path.GetFullPath(folderPath.Trim('"')), "Web.config")), product, tenant, args.Yes, environment, console);
+                if (result == 0) SetupFlow.Show(console, SetupOutcome.KitTablesReady);
+                return result;
             }
-            var app = IisDiscovery.Select(args, kit, console);
-            return kit ? await Kit(args, app, console) : Server(args, app, console, environment);
+            unelevatedStatus = args.Command == "status" && !environment.Elevated;
+            var app = IisDiscovery.Select(args, kit, console, IisDiscovery.Run, () => !unelevatedStatus);
+            return kit ? await Kit(args, app, console, environment, unelevatedStatus) : Server(args, app, console, environment, unelevatedStatus);
         }
         catch (Microsoft.Data.SqlClient.SqlException error) when (error.Number is >=50000 and <=51999) { console.WriteLine("REFUSED: " + error.Message); return 1; }
-        catch (CliCancelled) { console.WriteLine("Cancelled. No further steps were run."); return 3; }
+        catch (CliCancelled)
+        {
+            console.WriteLine("Cancelled. No further steps were run.");
+            if (kit && SetupFlow.Match(SetupFlow.KitTool, arguments) is { } route) SetupFlow.Unchanged(console, route);
+            return 3;
+        }
         catch (CliRefusal error) { console.WriteLine(error.Message); return 1; }
         catch (CliEnvironment error) { console.WriteLine(error.Message); return 2; }
+        catch (UnauthorizedAccessException) when (unelevatedStatus) { console.WriteLine(IisDiscovery.StatusNeedsAdministrator); return 2; }
         catch (UnauthorizedAccessException) { console.WriteLine("Run from an administrator terminal."); return 2; }
         catch (Exception error) when (IsOperatorError(error)) { console.WriteLine(error.Message); return 1; }
         catch (Exception) { console.WriteLine("Operation failed; details suppressed. Check file permissions, configuration and concurrent operators, then inspect status before retrying."); return 2; }
@@ -64,6 +84,15 @@ public static class ProvisionRunner
     public static PairingData DecodePastedPairing(string code) => PairingCode.Decode(code.Trim());
 
     private static string Value(CliArguments args, IProvisionConsole console, string key, string label, string? fallback = null) => args.Get(key) ?? CliPrompts.Ask(console, label, fallback);
+
+    private static T? ReadOptional<T>(string path, Func<string, T> read, bool probeAccess) where T : class
+    {
+        // Existence checks can hide access denial on protected files.
+        if (!probeAccess) return File.Exists(path) ? read(path) : null;
+        try { return read(path); }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException) { return null; }
+    }
+
     private static void Summary(IisApplication app, IProvisionConsole console)
     {
         console.WriteLine("App: " + app.Name); console.WriteLine("Folder: " + app.Folder); console.WriteLine("Pool account: " + app.Account);
@@ -88,26 +117,47 @@ public static class ProvisionRunner
     private static void KitStatus(KitSecretsFile file, string path, IisApplication app, IProvisionConsole console)
     {
         Summary(app, console);
-        if (!File.Exists(path)) { console.WriteLine("not provisioned"); return; }
+        if (!File.Exists(path))
+        {
+            console.WriteLine("not provisioned");
+            SetupFlow.Show(console, SetupOutcome.KitNotProvisioned);
+            return;
+        }
         foreach (var key in new[] { "DocAiProvision:State", "DocAiProvision:ConsumerCode", "DocAiProvision:BaseUrl", "DocAi:Enabled" }) console.WriteLine(key + ": " + file.Get(key));
         console.WriteLine("API key present: " + (string.IsNullOrEmpty(file.Get("DocAi:ApiKey")) ? "no" : "yes"));
         Acl(path, console);
         if (file.Get("DocAiProvision:ProductCode") is { } product && file.Get("DocAiProvision:TenantCode") is { } tenant) Identity(app, product, tenant, console, reportOnly: true);
-        else console.WriteLine("Company identity unavailable: prepare with ProductCode and TenantCode first.");
+        else console.WriteLine("Company identity unavailable: no ProductCode or TenantCode recorded.");
+        SetupFlow.Show(console, StateOutcome(file));
     }
-    private static async Task<int> Kit(CliArguments args, IisApplication app, IProvisionConsole console)
+    private static SetupOutcome StateOutcome(KitSecretsFile file) => file.Get("DocAiProvision:State") switch
+    {
+        "Prepared" => SetupOutcome.KitPreparedStatus,
+        "Active" => SetupOutcome.KitActive,
+        null when file.Get("DocAiProvision:SetupId") is null && string.IsNullOrEmpty(file.Get("DocAi:ApiKey")) &&
+            string.IsNullOrEmpty(file.Get("DocAi:WebhookSecret1")) && string.IsNullOrEmpty(file.Get("DocAi:WebhookSecret2")) => SetupOutcome.KitNotProvisioned,
+        _ => SetupOutcome.KitUnknownState
+    };
+    private static async Task<int> Kit(CliArguments args, IisApplication app, IProvisionConsole console, ProvisionEnvironment environment, bool unelevatedStatus)
     {
         var path = Path.Combine(app.Folder, "App_Data", "docai.secrets.config");
-        var file = KitSecretsFile.Load(path);
+        var file = args.Command == "status"
+            ? KitSecretsFile.Load(() => ReadOptional(path, environment.Read, unelevatedStatus), reportAccessDenied: unelevatedStatus)
+            : KitSecretsFile.Load(path);
         var state = file.Get("DocAiProvision:State");
         if (args.Command == "status") { KitStatus(file, path, app, console); return 0; }
         if (args.Command == "pairing")
         {
-            if (state is not ("Prepared" or "Active")) throw new CliRefusal("Pairing requires Prepared or Active state. Run prepare first.");
+            if (state is not ("Prepared" or "Active"))
+            {
+                SetupFlow.Show(console, StateOutcome(file));
+                throw new CliRefusal("Pairing requires Prepared or Active state.");
+            }
             var stored = file.Pairing();
             Summary(app, console);
             CliPrompts.Confirm(console, args.Yes);
             PrintPairing(stored, console);
+            SetupFlow.Show(console, state == "Prepared" ? SetupOutcome.KitPrepared : SetupOutcome.KitActive);
             return 0;
         }
         string? Stored(string key) => PreparedDefault(file, key);
@@ -117,72 +167,95 @@ public static class ProvisionRunner
             var tenant = Codes.Part(Value(args, console, "tenant", "TenantCode", Stored("TenantCode")), "TenantCode");
             var code = Codes.ConsumerCode(product, tenant);
             var name = Codes.Name(Value(args, console, "name", "Name", Stored("Name") ?? code));
-            var callback = Codes.CallbackUrl(Value(args, console, "callback-url", "Callback URL", Stored("CallbackUrl") ?? app.Callback));
-            var url = Codes.BaseUrl(Value(args, console, "docai-url", "DocAi URL", Stored("BaseUrl")));
+            var (callback, url) = KitPrepareAddresses.Read(args, app, Stored("CallbackUrl"), Stored("BaseUrl"), console);
             Identity(app, product, tenant, console);
             PairingData pairing;
             try { pairing = file.Prepare(new(product, tenant, name, callback, url), DateTimeOffset.UtcNow); }
             catch (InvalidOperationException) { throw new CliRefusal("Prepare refused: existing credentials or metadata differ. For Prepared state use cancel first; legacy/Active key rotation is not supported yet."); }
             Summary(app, console);
-            console.WriteLine($"Consumer: {code}\nName: {name}\nCallback URL: {callback}\nDocAi URL: {url}");
+            console.WriteLine($"Consumer: {code}\nName: {name}\nKit site Callback URL: {callback}\nDocAi service URL: {url}");
             CliPrompts.Confirm(console, args.Yes);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             file.Save(path, KitSecretsFile.CreateAcl(app.Account));
             PrintPairing(pairing, console);
-            console.WriteLine("Next: run ISTDocAi.ServerSetup.exe apply on the DocAi server."); return 0;
+            SetupFlow.Show(console, SetupOutcome.KitPrepared);
+            return 0;
         }
         if (args.Command == "activate" && state == "Active") { KitStatus(file, path, app, console); return 0; }
-        if (state != "Prepared") throw new CliRefusal("This app is not Prepared. Run prepare first; Active key rotation is not supported yet.");
+        if (state != "Prepared")
+        {
+            SetupFlow.Show(console, StateOutcome(file));
+            throw new CliRefusal("This app is not Prepared. Run prepare first; Active key rotation is not supported yet.");
+        }
         var data = file.Pairing();
         if (args.Command == "cancel")
         {
             console.WriteLine("WARNING: If the DBA already ran registration SQL, DocAi keeps the old key. A new prepare for this code will be refused by SQL until phase-2 rotation or a DocAi admin removes the consumer.");
             Summary(app, console); CliPrompts.Confirm(console, args.Yes);
-            file.Cancel(); file.Save(path, KitSecretsFile.CreateAcl(app.Account)); console.WriteLine("Prepared setup cancelled."); return 0;
+            file.Cancel(); file.Save(path, KitSecretsFile.CreateAcl(app.Account)); console.WriteLine("Prepared setup cancelled.");
+            SetupFlow.Show(console, SetupOutcome.KitCancelled);
+            return 0;
         }
         var baseUrl = Codes.BaseUrl(file.Get("DocAiProvision:BaseUrl")!);
         using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(30) };
         var verification = await CatalogCheck.Verify(client, baseUrl, file.Get("DocAi:ApiKey")!, data.ConsumerCode);
-        console.WriteLine(verification.Message); if (!verification.Accepted) return verification.ExitCode;
+        console.WriteLine(verification.Message);
+        if (!verification.Accepted)
+        {
+            if (verification.Failure == CatalogFailure.KeyRefused) SetupFlow.Show(console, SetupOutcome.KitAwaitingRegistration);
+            if (verification.Failure == CatalogFailure.Unreachable) SetupFlow.Show(console, SetupOutcome.KitUnreachable);
+            return verification.ExitCode;
+        }
         Identity(app, data.ProductCode, data.TenantCode, console);
         Summary(app, console); console.WriteLine($"Consumer: {data.ConsumerCode}\nName: {data.Name}\nCallback URL: {data.CallbackUrl}\nDocAi URL: {baseUrl}");
         CliPrompts.Confirm(console, args.Yes);
         file.Activate(data.ConsumerCode); file.Save(path, KitSecretsFile.CreateAcl(app.Account));
         if (app.Pool.Length > 0)
         {
-            if (!Recycle(app.Pool, console, pool => { _ = IisDiscovery.Run("recycle", "apppool", "/apppool.name:" + pool); })) return 2;
+            if (!Recycle(app.Pool, console, pool => { _ = IisDiscovery.Run("recycle", "apppool", "/apppool.name:" + pool); }))
+            {
+                SetupFlow.Show(console, SetupOutcome.KitRecycleNeeded);
+                return 2;
+            }
         }
-        else console.WriteLine("Restart the app manually now.");
-        console.WriteLine("Upload one B/L in Operations > Houses > Extract with AI and confirm the webhook arrives."); return 0;
+        // Without a known pool (--path) the operator restarts the application by hand.
+        SetupFlow.Show(console, app.Pool.Length > 0 ? SetupOutcome.KitActivationComplete : SetupOutcome.KitRecycleNeeded);
+        return 0;
     }
     public static bool Recycle(string pool, IProvisionConsole console, Action<string> recycle)
     {
         try { recycle(pool); return true; }
         catch (CliEnvironment)
         {
-            console.WriteLine($"DocAi is activated in the settings file, but the application pool '{pool}' could not be recycled. Recycle it in IIS Manager now; until then the kit keeps the old settings.");
+            console.WriteLine($"DocAi is activated in the settings file, but the application pool '{pool}' could not be recycled. The kit keeps the old settings until the pool is recycled.");
             return false;
         }
     }
-    private static int Server(CliArguments args, IisApplication app, IProvisionConsole console, ProvisionEnvironment environment)
+    private static int Server(CliArguments args, IisApplication app, IProvisionConsole console, ProvisionEnvironment environment, bool unelevatedStatus)
     {
         var primary = Path.Combine(app.Folder, "appsettings.json");
         var production = Path.Combine(app.Folder, "appsettings.Production.json");
-        var config = ServerConfiguration.Resolve(File.ReadAllText(primary), File.Exists(production) ? File.ReadAllText(production) : null);
+        Func<string, string> read = args.Command == "status" ? environment.Read : File.ReadAllText;
+        var primaryJson = read(primary);
+        var productionJson = ReadOptional(production, read, unelevatedStatus);
+        var config = ServerConfiguration.Resolve(primaryJson, productionJson);
         console.WriteLine("Configuration read: " + primary);
-        if (File.Exists(production)) console.WriteLine("Configuration read: " + production);
+        if (unelevatedStatus ? productionJson is not null : File.Exists(production)) console.WriteLine("Configuration read: " + production);
         console.WriteLine("Provider: " + config.Provider); console.WriteLine("Protected file: " + config.Path);
         console.WriteLine("Webhooks:Enabled: " + config.WebhooksEnabled);
         if (!config.WebhooksEnabled) console.WriteLine("WARNING: Callbacks will not be sent until Webhooks:Enabled is true and DocAi is restarted.");
         if (args.Command == "status")
         {
-            var exists = File.Exists(config.Path); console.WriteLine("Protected file exists: " + (exists ? "yes" : "no"));
+            var protectedBytes = unelevatedStatus ? ReadOptional(config.Path, environment.ReadBytes, probeAccess: true) : null;
+            var exists = unelevatedStatus ? protectedBytes is not null : File.Exists(config.Path);
+            console.WriteLine("Protected file exists: " + (exists ? "yes" : "no"));
             if (exists)
             {
-                using var json = JsonDocument.Parse(File.ReadAllBytes(config.Path));
+                using var json = JsonDocument.Parse(protectedBytes ?? environment.ReadBytes(config.Path));
                 foreach (var entry in json.RootElement.EnumerateObject()) console.WriteLine("Secret name: " + SecretEntryName(entry.Name));
                 Acl(config.Path, console);
             }
+            SetupFlow.Show(console, SetupOutcome.ServerStatusShown);
             return 0;
         }
         PairingData? pairing = null;
@@ -209,11 +282,18 @@ public static class ProvisionRunner
         var merged = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(File.Exists(production) ? production : primary));
         var connection = merged?["ConnectionStrings"]?["DefaultConnection"]?.GetValue<string>();
         if (connection is null && File.Exists(production)) connection = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(primary))?["ConnectionStrings"]?["DefaultConnection"]?.GetValue<string>();
-        if (connection is not null)
+        try
         {
-            if (ConsumerRegistration.RunNow(connection, sql, environment, console)) return 0;
+            if (connection is not null && ConsumerRegistration.RunNow(connection, sql, environment, console))
+            {
+                SetupFlow.Show(console, SetupOutcome.ServerRegistered);
+                return 0;
+            }
         }
-        console.WriteLine("Give this SQL file to the DocAi DBA. Run it only after DocAi has created and migrated its database (database.migration_completed event or /health/ready). Readiness also requires Azure/certificate health. It contains no secrets, only the key hash. After it runs, wait about a minute and run ISTDocAi.KitSetup.exe activate on the kit server.");
+        // The secret and the SQL file already exist here: only running the SQL is left.
+        catch (CliCancelled) { SetupFlow.Show(console, SetupOutcome.ServerRegistrationPending); throw; }
+        SetupFlow.Show(console, SetupOutcome.ServerRegistrationPending);
+        console.WriteLine("Give this SQL file to the DocAi DBA. It contains no secrets, only the key hash. The database is ready when the service logs database.migration_completed.");
         return 0;
     }
 }

@@ -31,17 +31,19 @@ public sealed class KitSecretsFile
         catch (XmlException) { throw new InvalidOperationException("Invalid kit appSettings XML."); }
     }
 
-    public static KitSecretsFile Load(string path)
+    public static KitSecretsFile Load(string path) => Load(() => File.Exists(path) ? File.ReadAllText(path) : null);
+
+    internal static KitSecretsFile Load(Func<string?> read, bool reportAccessDenied = false)
     {
         try
         {
-            if (!File.Exists(path)) return Parse("<appSettings />");
-            var xml = File.ReadAllText(path);
+            var xml = read();
+            if (xml is null) return Parse("<appSettings />");
             var result = Parse(xml);
             result.savedFingerprint = Fingerprint(xml);
             return result;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { throw new InvalidOperationException("Could not load kit secrets; contents suppressed."); }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException && !reportAccessDenied) { throw new InvalidOperationException("Could not load kit secrets; contents suppressed."); }
     }
 
     public string? Get(string key) => (string?)document.Root!.Elements("add").SingleOrDefault(x => string.Equals((string?)x.Attribute("key"), key, StringComparison.OrdinalIgnoreCase))?.Attribute("value");

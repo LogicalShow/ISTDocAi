@@ -5,6 +5,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest><IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="ISTDocAi.Tools.Tests" />
     <ProjectReference Include="../ISTDocAi.Provisioning/ISTDocAi.Provisioning.csproj" />
     <PackageReference Include="PDFsharp-MigraDoc" />
     <PackageReference Include="Azure.Identity" />

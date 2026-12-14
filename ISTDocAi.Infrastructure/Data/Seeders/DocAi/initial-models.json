@@ -1,0 +1,113 @@
+{
+  "models": [
+    {
+      "modelId": "bl-v4",
+      "documentType": "BL",
+      "kind": "extract",
+      "version": 4,
+      "minFieldConfidence": 0.8,
+      "testFieldAccuracy": 0.971,
+      "mapping": {
+        "shape": "ModelProfile",
+        "containersField": "Containers",
+        "containerNumberField": "containerNumber",
+        "sealNumberField": "sealNumber",
+        "billsOfLadingField": "BillsOfLading",
+        "changeReference": "bl-v4: +15 Vertex BLs, Vertex label fixes, 2026-11-29",
+        "fields": {
+          "Field": {
+            "billOfLadingNumber": "BillOfLadingNumber",
+            "bookingNumber": "BookingNumber",
+            "consigneeAddress": "ConsigneeAddress",
+            "consigneeName": "ConsigneeName",
+            "freightTerms": "FreightTerms",
+            "hsCode": "HSCode",
+            "issueDate": "DateOfIssue",
+            "notifyParty": "NotifyParty",
+            "portOfDischarge": "PortOfDischarge",
+            "portOfLoading": "PortOfLoading",
+            "shipperAddress": "ShipperAddress",
+            "shipperName": "ShipperName",
+            "totalGrossWeightKg": "TotalGrossWeightKg",
+            "vesselName": "VesselName",
+            "voyageNumber": "VoyageNumber"
+          },
+          "Container": {
+            "containerNumber": "ContainerNo",
+            "containerType": "Type",
+            "grossWeightKg": "GrossWeightKg",
+            "measurementCbm": "MeasurementCbm",
+            "packages": "Packages",
+            "sealNumber": "SealNo"
+          }
+        }
+      }
+    },
+    {
+      "modelId": "manifest-v4",
+      "documentType": "MANIFEST",
+      "kind": "extract",
+      "version": 4,
+      "minFieldConfidence": 0.8,
+      "testFieldAccuracy": 0.877,
+      "mapping": {
+        "shape": "ModelProfile",
+        "containersField": "Containers",
+        "containerNumberField": "containerNumber",
+        "sealNumberField": "sealNumber",
+        "billsOfLadingField": "BillsOfLading",
+        "changeReference": "manifest-v4: NADIA label fixes (TEMU row, seal/FCL shift), 2026-11-18",
+        "fields": {
+          "Bill": {
+            "billOfLadingNumber": "BLNumber",
+            "bookingNumber": "BookingNumber",
+            "consigneeAddress": "ConsigneeAddress",
+            "consigneeName": "ConsigneeName",
+            "containerCount": "ContainerCount",
+            "description": "Description",
+            "freightTerms": "FreightTerms",
+            "grossWeight": "GrossWeight",
+            "hsCode": "HSCode",
+            "issueDate": "IssueDate",
+            "notifyParty": "NotifyParty",
+            "packageType": "PackageType",
+            "packages": "Packages",
+            "shipperAddress": "ShipperAddress",
+            "shipperName": "ShipperName"
+          },
+          "Container": {
+            "billOfLadingNumber": "BLNumber",
+            "containerNumber": "ContainerNo",
+            "containerType": "ContainerType",
+            "description": "Description",
+            "grossWeight": "GrossWeight",
+            "packages": "Packages",
+            "sealNumber": "SealNo"
+          },
+          "Header": {
+            "carrierName": "CarrierName",
+            "manifestDate": "ManifestDate",
+            "placeOfDelivery": "PlaceOfDelivery",
+            "portOfDischarge": "PortOfDischarge",
+            "portOfLoading": "PortOfLoading",
+            "vesselName": "VesselName",
+            "voyageNumber": "VoyageNumber"
+          }
+        }
+      }
+    },
+    {
+      "modelId": "IST-Classifier-v8",
+      "documentType": "AUTO",
+      "kind": "classify",
+      "version": 4,
+      "minFieldConfidence": 0.5,
+      "testFieldAccuracy": 1,
+      "classes": {
+        "bill-of-lading": "BL",
+        "cargo-manifest": "MANIFEST",
+        "other": null
+      }
+    }
+  ]
+}

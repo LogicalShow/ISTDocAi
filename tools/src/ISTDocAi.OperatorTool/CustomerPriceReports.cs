@@ -7,7 +7,7 @@ using ISTDocAi.ReportPdf;
 
 namespace ISTDocAi.OperatorTool;
 
-public sealed record CustomerPriceLine(string Time, string Utc, string DocumentType, long Pages, decimal Amount, string JobId, long Run);
+public sealed record CustomerPriceLine(string Time, string Utc, string FileName, string DocumentType, long Pages, decimal Amount, string JobId, long Run);
 public sealed record CustomerPriceDay(string Date, long Documents, long Pages, decimal Amount);
 public sealed record CustomerPriceReport(string Period, string UtcPeriod, string ZoneName, string Rate, string Currency,
     long Documents, long Pages, decimal Amount, IReadOnlyList<CustomerPriceDay> Daily, IReadOnlyList<CustomerPriceLine> Lines);
@@ -48,7 +48,7 @@ public static class CustomerPriceReports
             if (n < 0) throw new ArgumentException("Invalid charged pages.");
             // Round each charged run before summing: rounding the grand total instead does not reconcile to the lines.
             var lineAmount = decimal.Round(checked(n * price), 2, MidpointRounding.AwayFromZero);
-            var line = new CustomerPriceLine(period.LocalTime(utc), utc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), Clean(row["resolvedDocumentTypeCode"]?.ToString() ?? ""), n, lineAmount,
+            var line = new CustomerPriceLine(period.LocalTime(utc), utc.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), row["fileName"]!.ToString(), Clean(row["resolvedDocumentTypeCode"]?.ToString() ?? ""), n, lineAmount,
                 Clean(row["jobId"]?.ToString() ?? ""), long.Parse(row["runNo"]!.ToString(), CultureInfo.InvariantCulture));
             count = checked(count + 1); pages = checked(pages + n); amount = checked(amount + lineAmount);
             if (json && count > limit) throw new ArgumentException("More than 10000 documents; use --csv.");
@@ -69,12 +69,12 @@ public static class CustomerPriceReports
         try
         {
             CustomerPriceReport result;
-            await using (var writer = new StreamWriter(new FileStream(temporary, FileMode.CreateNew, FileAccess.Write), new UTF8Encoding(false)))
+            await using (var writer = new StreamWriter(new FileStream(temporary, FileMode.CreateNew, FileAccess.Write), RangeReports.CsvEncoding))
             {
                 writer.NewLine = "\r\n";
-                await writer.WriteLineAsync(string.Join(',', new[] { "Time (" + period.ZoneName + ")", "Time (UTC)", "Document type", "Pages", "Price per page", "Currency", "Amount", "Job id", "Run" }.Select(TextCell)));
-                result = await Collect(period, price, currency, read, 0, false, line => writer.WriteLineAsync(string.Join(',', new[] { TextCell(line.Time), TextCell(line.Utc), TextCell(line.DocumentType), line.Pages.ToString(CultureInfo.InvariantCulture), Rate(price), Currency(currency), line.Amount.ToString("F2", CultureInfo.InvariantCulture), TextCell(line.JobId), line.Run.ToString(CultureInfo.InvariantCulture) })));
-                await writer.WriteLineAsync($"TOTAL,,,{result.Pages.ToString(CultureInfo.InvariantCulture)},,{result.Currency},{result.Amount.ToString("F2", CultureInfo.InvariantCulture)},,");
+                await writer.WriteLineAsync(string.Join(',', new[] { "Time (" + period.ZoneName + ")", "Time (UTC)", "File name", "Document type", "Pages", "Price per page", "Currency", "Amount", "Job id", "Run" }.Select(TextCell)));
+                result = await Collect(period, price, currency, read, 0, false, line => writer.WriteLineAsync(string.Join(',', new[] { TextCell(line.Time), TextCell(line.Utc), TextCell(line.FileName), TextCell(line.DocumentType), line.Pages.ToString(CultureInfo.InvariantCulture), Rate(price), Currency(currency), line.Amount.ToString("F2", CultureInfo.InvariantCulture), TextCell(line.JobId), line.Run.ToString(CultureInfo.InvariantCulture) })));
+                await writer.WriteLineAsync($"TOTAL,,,,{result.Pages.ToString(CultureInfo.InvariantCulture)},,{result.Currency},{result.Amount.ToString("F2", CultureInfo.InvariantCulture)},,");
             }
             File.Move(temporary, full, force); return result;
         }

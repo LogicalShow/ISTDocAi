@@ -8,6 +8,8 @@ namespace ISTDocAi.Tools.Tests;
 [Category("Pure")]
 public sealed class OperatorMenuTests
 {
+    private const string AzureId = "11111111-1111-1111-1111-111111111111";
+
     private sealed class Fake(params string[] lines) : IOperatorConsole
     {
         private readonly Queue<string> input = new(lines);
@@ -132,12 +134,94 @@ public sealed class OperatorMenuTests
         new("4", "7", ["BL", "new", "mapping.json", "yes"], ["models", "mapping"], true),
         new("4", "8", ["new", "0.99", "", "", "", "yes"], ["models", "register-bl"], true),
         new("4", "9", new[] { "new", "0.99" }.Concat(Enumerable.Repeat("",15)).Concat(["yes"]).ToArray(), ["models", "register-set"], true),
-        new("5", "1", ["", "dev", "", "", ""], ["azure", "identity", "create"]),
-        new("5", "2", [Guid.Empty.ToString(), "", "", ""], ["azure", "identity", "renew"]),
+        new("5", "1", [AzureId, "dev", "", "", ""], ["azure", "identity", "create"]),
+        new("5", "2", [AzureId, AzureId, "", "", ""], ["azure", "identity", "renew"]),
         new("5", "3", [Guid.Empty.ToString(), "ABCD", "", "yes"], ["azure", "identity", "remove-old"]),
         new("5", "4", [""], ["azure", "infra"]),
         new("5", "5", [folder], ["--export-sql"])
     ];
+
+    [TestCase("1", "01", "status")]
+    [TestCase("2", "02", "documents-by-date")]
+    [TestCase("3", "04", "show")]
+    [TestCase("4", "08", "register-bl")]
+    [TestCase("4", "+8", "register-bl")]
+    [TestCase("5", "02", "renew")]
+    public async Task Noncanonical_number_routes_to_the_selected_submenu_action(string section, string choice, string action)
+    {
+        var folder = ModelVerdictTests.Folder();
+        try
+        {
+            var route = Routes(folder).Single(x => x.Section == section && x.Prefix.Last() == action);
+            var lines = Connection.Concat([section, choice]).Concat(route.Fields)
+                .Concat(route.Script ? new[] { "2", Path.Combine(folder, "sql") } : []).Concat(["", "0", "0"]);
+            var c = new Fake(lines.ToArray());
+            var calls = new List<string[]>();
+            await Menu(c).Run(a => { calls.Add(a); return Task.FromResult(0); });
+
+            Assert.That(calls.Single().Take(route.Prefix.Length), Is.EqualTo(route.Prefix));
+            Assert.That(c.Output, Does.Not.Contain("Invalid choice. Try again."));
+        }
+        finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
+    }
+
+    [TestCase("", "12", 0)]
+    [TestCase("6", "6", 0)]
+    [TestCase("99|abc|24", "24", 2)]
+    public async Task Certificate_lifetime_is_asked_until_it_is_valid(string answers, string months, int refused)
+    {
+        var c = new Fake(new[] { "5", "2", AzureId, AzureId, "" }.Concat(answers.Split('|')).Concat(["", "", "0", "0"]).ToArray());
+        var calls = new List<string[]>();
+        await Menu(c).Run(a => { calls.Add(a); return Task.FromResult(0); });
+
+        Assert.That(calls.Single(), Is.EqualTo(new[] { "azure", "identity", "renew", "--client-id", AzureId, "--tenant", AzureId,
+            "--months", months, "--output", AzureIdentityQuestions.DefaultFolder }));
+        Assert.That(c.Output.Count(line => line == "Certificate lifetime must be a whole number of months from 1 to 24."), Is.EqualTo(refused));
+    }
+
+    [TestCase("2", "07")][TestCase("3", "-1")][TestCase("4", "10")][TestCase("5", "06")]
+    public async Task Out_of_range_submenu_number_is_refused(string section, string choice)
+    {
+        var c = new Fake(section, choice, "0", "0");
+        var calls = new List<string[]>();
+        await Menu(c).Run(a => { calls.Add(a); return Task.FromResult(0); });
+
+        Assert.That(calls, Is.Empty);
+        Assert.That(c.Output, Does.Contain("Invalid choice. Try again."));
+    }
+
+    [Test]
+    public async Task Mapping_warns_that_a_binding_is_permanent_before_applying()
+    {
+        var c = new Fake("4", "7", "BL", "new", "mapping.json", "no", "", "0", "0");
+        var calls = new List<string[]>();
+        await Menu(c).Run(a => { calls.Add(a); return Task.FromResult(0); });
+
+        const string explanation = "An existing mapping cannot be changed. To change field mapping, copy the model in Azure under a new model ID and use 2) Upgrade a model (guided).";
+        Assert.That(c.Output.Any(x => x.Contains("7) Add a mapping to a registered model (advanced)", StringComparison.Ordinal)), Is.True);
+        Assert.That(c.Output, Does.Contain(explanation).And.Contain("WARNING: This mapping is permanent once added."));
+        Assert.That(c.Output.IndexOf(explanation), Is.LessThan(c.Output.FindIndex(x => x.StartsWith("Document type", StringComparison.Ordinal))));
+        Assert.That(calls, Is.Empty);
+
+        var help = new Fake();
+        Assert.That(await OperatorCli.Run(["--help"], help), Is.Zero);
+        Assert.That(help.Output.Single(), Does.Contain("models mapping --model-id ID --document-type-code BL|MANIFEST [--mapping-file JSON] (permanent once added; changes need a new model ID and guided upgrade)"));
+    }
+
+    [TestCase("mapping", 51205, "Conflicting mapping profile content; existing profiles are never overwritten.", true)]
+    [TestCase("mapping", 51205, "no mapping profile for new; supply -MappingFile", false)]
+    [TestCase("upgrade-extract", 51205, "Conflicting mapping profile content; existing profiles are never overwritten.", false)]
+    [TestCase("mapping", 51204, "Mapping binding document type mismatch.", false)]
+    public void Only_conflicting_mapping_for_the_mapping_command_gets_the_upgrade_hint(string action, int number, string message, bool hint)
+    {
+        var c = new Fake();
+        OperatorCli.WriteSqlRefusal(c, OperatorArguments.Parse(["models", action]), number, message);
+
+        Assert.That(c.Output[0], Is.EqualTo("REFUSED: " + message));
+        Assert.That(c.Output.Skip(1), Is.EqualTo(hint
+            ? new[] { "To change field mapping, copy the model in Azure under a new model ID and use 2) Upgrade a model (guided)." }
+            : Array.Empty<string>()));
+    }
 
     [TestCase("1", "1", new string[0], new[] { "pages", "status", "--consumer", "TEST" })]
     [TestCase("1", "2", new[] { "100", "reason", "REF", "1" }, new[] { "pages", "topup", "--consumer", "TEST", "--pages", "100", "--note", "reason", "--reference", "REF" })]

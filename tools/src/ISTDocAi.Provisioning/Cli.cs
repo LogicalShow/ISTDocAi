@@ -1,4 +1,5 @@
 using System.Text;
+using System.Globalization;
 
 namespace ISTDocAi.Provisioning;
 
@@ -46,8 +47,13 @@ public interface IProvisionConsole
     void Write(string text);
     void WriteLine(string text);
 }
-public sealed class ProvisionConsole : IProvisionConsole
+public interface IInteractiveProvisionConsole : IProvisionConsole
 {
+    bool IsInputRedirected { get; }
+}
+public sealed class ProvisionConsole : IInteractiveProvisionConsole
+{
+    public bool IsInputRedirected => Console.IsInputRedirected;
     public string? ReadLine() => Console.ReadLine();
     public ConsoleKeyInfo ReadKey() => Console.ReadKey(true);
     public void Write(string text) => Console.Write(text);
@@ -65,41 +71,138 @@ public static class CliPrompts
     {
         if (!yes && !string.Equals(Ask(console, "Continue? yes/no", "no"), "yes", StringComparison.OrdinalIgnoreCase)) throw new CliCancelled();
     }
-    public static string Hidden(IProvisionConsole console)
+    public static string Hidden(IProvisionConsole console) => Secret(console, false);
+
+    // Readable while typing. Enter replaces it with stars, so it stays out of the window history and screenshots.
+    public static string Password(IProvisionConsole console, string label)
     {
+        console.Write(label + " (visible while you type): ");
+        return Secret(console, true);
+    }
+
+    private static string Secret(IProvisionConsole console, bool visible)
+    {
+        // A backspace cannot return to the previous console line, so a very long password shows stars at its end.
+        const int readable = 60;
+        const string erase = "\b \b";
         var buffer = new StringBuilder();
         while (true)
         {
             var key = console.ReadKey();
-            if (key.Key == ConsoleKey.Enter) { console.WriteLine(""); return buffer.ToString(); }
-            if (key.Key == ConsoleKey.Escape) throw new CliCancelled();
-            if (key.Key == ConsoleKey.Backspace) { if (buffer.Length > 0) buffer.Length--; }
+            if (key.Key is ConsoleKey.Enter or ConsoleKey.Escape)
+            {
+                if (visible && buffer.Length > 0) console.Write(string.Concat(Enumerable.Repeat(erase, buffer.Length)) + "********");
+                console.WriteLine("");
+                return key.Key == ConsoleKey.Enter ? buffer.ToString() : throw new CliCancelled();
+            }
+            if (key.Key == ConsoleKey.Backspace)
+            {
+                if (buffer.Length == 0) continue;
+                buffer.Length--;
+                if (visible) console.Write(erase);
+            }
             else if (!char.IsControl(key.KeyChar))
             {
                 if (buffer.Length >= 17000) throw new CliRefusal("Pairing code is too long. Paste it again.");
                 buffer.Append(key.KeyChar);
+                if (visible) console.Write(buffer.Length > readable ? "*" : key.KeyChar.ToString());
             }
         }
     }
 }
+public sealed record SetupMenuItem(string Choice, string Label, bool RequiresAdministrator, Func<string[]?> BuildArguments);
+
+public sealed class SetupMenu(IProvisionConsole console, string title, string purpose, string steps,
+    IReadOnlyList<SetupMenuItem> items, bool elevated, Func<string?>? details = null)
+{
+    private const string NotAdministrator = "Administrator: no - choices marked * need it.\nClose this window, right-click the exe and choose Run as administrator.";
+
+    public static bool ShouldStart(string[] args, IProvisionConsole console) =>
+        args.Length == 0 && !(console is IInteractiveProvisionConsole input ? input.IsInputRedirected : Console.IsInputRedirected);
+
+    public static string[] ExportArguments(IProvisionConsole console, string tool)
+    {
+        var name = tool + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        var fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Documents", "ISTDocAi", "sql", name);
+        var folder = CliPrompts.Ask(console, "Output folder", fallback);
+        return ["--export-sql", Path.GetFullPath(folder.Trim().Trim('"'))];
+    }
+
+    public async Task<int> Run(Func<string[], Task<int>> command)
+    {
+        while (true)
+        {
+            console.WriteLine(title);
+            console.WriteLine(purpose);
+            console.WriteLine(steps);
+            console.WriteLine(elevated ? "Administrator: yes" : NotAdministrator);
+            if (details?.Invoke() is { Length: > 0 } summary) console.WriteLine(summary);
+            foreach (var item in items) console.WriteLine($"{item.Choice}) {item.Label}{(item.RequiresAdministrator ? " *" : "")}");
+            console.WriteLine("0) Exit");
+            if (Choose() is not { } selected) return 0;
+
+            try
+            {
+                if (selected.BuildArguments() is { } arguments)
+                {
+                    var result = await command(arguments);
+                    if (result != 0) console.WriteLine($"Action ended with exit code {result}.");
+                }
+            }
+            catch (CliCancelled) { console.WriteLine("Cancelled. No further steps were run."); }
+            catch (CliEnvironment error) { console.WriteLine(error.Message); console.WriteLine("Action ended with exit code 2."); }
+            catch (CliRefusal error) { console.WriteLine(error.Message); console.WriteLine("Action ended with exit code 1."); }
+            catch (Exception) { console.WriteLine("Action failed; details suppressed."); console.WriteLine("Action ended with exit code 2."); }
+            SetupFlow.Flush(console);
+            console.WriteLine("Press Enter to return to the menu");
+            if (console.ReadLine() is null) return 0;
+        }
+    }
+
+    // Asks again without reprinting the menu, so the reason stays visible. Null means exit.
+    private SetupMenuItem? Choose()
+    {
+        while (true)
+        {
+            console.Write("Choice: ");
+            var choice = console.ReadLine()?.Trim();
+            if (choice is null) return null;
+            if (int.TryParse(choice, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number))
+                choice = number.ToString(CultureInfo.InvariantCulture);
+            if (choice == "0") return null;
+            var selected = items.FirstOrDefault(item => item.Choice.Equals(choice, StringComparison.OrdinalIgnoreCase));
+            if (selected is null) console.WriteLine("Invalid choice. Try again.");
+            else if (selected.RequiresAdministrator && !elevated) console.WriteLine(NotAdministrator);
+            else return selected;
+        }
+    }
+}
+
 public static class ProvisionHelp
 {
-    public const string Kit = """
+    public const string Kit = SetupToolMenus.KitPurpose + "\n\n" + """
         ISTDocAi.KitSetup.exe database [--path FOLDER] [--product P] [--tenant T] [--yes] [--help]
         ISTDocAi.KitSetup.exe --export-sql FOLDER
         ISTDocAi.KitSetup.exe prepare [--site NAME | --path FOLDER --pool-account ACCOUNT]
           [--product P] [--tenant T] [--name N] [--callback-url URL] [--docai-url URL] [--yes] [--help]
         ISTDocAi.KitSetup.exe activate|status|cancel|pairing [--site NAME | --path FOLDER --pool-account ACCOUNT] [--yes] [--help]
-        Database/status/help need no elevation; other commands require an administrator terminal.
+        prepare accepts bare domains or HTTPS URLs for the kit site address and DocAi URL.
+        Pasted queries and fragments are discarded. The kit callback ends in /api/DocAi/Webhook.
+        IIS supplies the kit application path unless a full callback is given. For a manual kit folder
+        or the DocAi URL, interactive prepare asks before keeping a path. CLI values and --yes keep it.
+        Help, database and --export-sql need no elevation.
+        status requires an administrator terminal. Use --path FOLDER with --pool-account ACCOUNT to select an application missing from the IIS list.
+        prepare, activate, cancel and pairing require an administrator terminal.
         --yes skips final confirmation only. --path requires manual app restart.
         Exit: 0 success; 1 invalid/refused; 2 environment; 3 cancelled.
         """;
-    public const string Server = """
+    public const string Server = SetupToolMenus.ServerPurpose + "\n\n" + """
         ISTDocAi.ServerSetup.exe apply [--site NAME | --path FOLDER --pool-account ACCOUNT]
           [--pages N] [--operator X] [--note Y] [--out FOLDER] [--yes] [--help]
         ISTDocAi.ServerSetup.exe status [--site NAME | --path FOLDER --pool-account ACCOUNT] [--yes] [--help]
         Pairing code is requested with hidden input; never pass it on the command line.
-        apply requires an administrator terminal; status/help need no elevation.
+        Help needs no elevation. apply requires an administrator terminal.
+        status requires an administrator terminal. Use --path FOLDER with --pool-account ACCOUNT to select an application missing from the IIS list.
         --yes skips final confirmation only. --path requires manual app restart.
         Exit: 0 success; 1 invalid/refused; 2 environment; 3 cancelled.
         """;

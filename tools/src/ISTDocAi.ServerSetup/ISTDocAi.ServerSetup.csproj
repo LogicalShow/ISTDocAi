@@ -1,4 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0-windows</TargetFramework><ApplicationManifest>app.manifest</ApplicationManifest></PropertyGroup>
  <ItemGroup><ProjectReference Include="../ISTDocAi.Provisioning/ISTDocAi.Provisioning.csproj" /></ItemGroup>
+ <ItemGroup><PackageReference Include="Azure.Identity" /></ItemGroup>
+ <ItemGroup>
+  <Compile Include="../ISTDocAi.OperatorTool/AzureCli.cs;../ISTDocAi.OperatorTool/AzureFiles.cs;../ISTDocAi.OperatorTool/AzureIdentity.cs;../ISTDocAi.OperatorTool/AzureIdentityQuestions.cs;../ISTDocAi.OperatorTool/AzureRest.cs" LinkBase="Azure" />
+ </ItemGroup>
 <PropertyGroup><TargetFramework>net10.0-windows</TargetFramework><RuntimeIdentifiers>win-x64</RuntimeIdentifiers><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><AssemblyName>ISTDocAi.ServerSetup</AssemblyName><IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract></PropertyGroup></Project>

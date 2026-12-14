@@ -122,7 +122,7 @@ public sealed class UnifiedInitializationTests
                 Events.Add(values.First(v => v.Key == "event").Value!.ToString()!);
         }
     }
-    private static ServiceProvider Host(DisposableDatabase db, bool migrate, EventLogger? logger = null, IStartupTask? probe = null)
+    internal static ServiceProvider Host(DisposableDatabase db, bool migrate, ILogger<UnifiedDatabaseInitializer>? logger = null, IStartupTask? probe = null)
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?> {
             ["ConnectionStrings:DefaultConnection"] = db.ConnectionString,
@@ -138,7 +138,7 @@ public sealed class UnifiedInitializationTests
         if (probe is not null) services.AddSingleton(probe);
         return services.BuildServiceProvider();
     }
-    private static async Task<bool> Run(ServiceProvider host) =>
+    internal static async Task<bool> Run(ServiceProvider host) =>
         await host.GetRequiredService<UnifiedDatabaseInitializer>().InitializeAsync();
     private static async Task Verify(DisposableDatabase db)
     {

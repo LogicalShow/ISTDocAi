@@ -4,6 +4,89 @@ using Microsoft.Data.SqlClient;
 
 namespace ISTDocAi.Provisioning;
 
+public static class KitPrepareAddresses
+{
+    private const string WebhookPath = "/api/DocAi/Webhook";
+
+    public static (string CallbackUrl, string DocAiUrl) Read(CliArguments args, IisApplication app, string? storedCallback,
+        string? storedDocAiUrl, IProvisionConsole console)
+    {
+        var callbackOption = args.Get("callback-url");
+        var callbackDefault = storedCallback ?? app.Callback;
+        var siteDefault = callbackDefault is null ? null : WithoutWebhook(callbackDefault);
+        var siteInput = callbackOption ?? CliPrompts.Ask(console, "Kit site address (for example https://kit.example.com)", siteDefault);
+        if (callbackOption is null && siteInput == siteDefault && callbackDefault is not null) siteInput = callbackDefault;
+        var (kitUri, kitAddress) = HttpsAddress(siteInput);
+        string callback;
+        if (kitUri.AbsolutePath.TrimEnd('/').EndsWith(WebhookPath, StringComparison.OrdinalIgnoreCase))
+            callback = Codes.CallbackUrl(kitAddress.TrimEnd('/'));
+        else
+        {
+            var path = args.Get("path") is null
+                ? ApplicationPath(app.Name)
+                : SitePath(kitUri, "kit site", args.Yes || callbackOption is not null, console);
+            callback = Codes.CallbackUrl(kitUri.GetLeftPart(UriPartial.Authority) + path + WebhookPath);
+        }
+
+        var docAiOption = args.Get("docai-url");
+        var docAiInput = docAiOption ?? CliPrompts.Ask(console, "DocAi URL", storedDocAiUrl);
+        var (docAiUri, docAiAddress) = HttpsAddress(docAiInput);
+        var keepDocAiPath = args.Yes || docAiOption is not null || docAiInput == storedDocAiUrl;
+        var docAiPath = SitePath(docAiUri, "DocAi service", keepDocAiPath, console);
+        // Two applications may share one HTTPS address, but then DocAi needs a path of its own.
+        if (kitUri.Port == docAiUri.Port && string.Equals(kitUri.IdnHost.TrimEnd('.'), docAiUri.IdnHost.TrimEnd('.'), StringComparison.OrdinalIgnoreCase) &&
+            (docAiPath.Length == 0 || docAiPath.Equals(new Uri(WithoutWebhook(callback)).AbsolutePath.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)))
+            throw new CliRefusal("The DocAi URL has the same host and port as the kit site. Enter the DocAi service address.");
+        var docAiUrl = Codes.BaseUrl(docAiPath.Length > 0 ? docAiAddress : docAiUri.GetLeftPart(UriPartial.Authority));
+        return (callback, docAiUrl);
+    }
+
+    private static (Uri Uri, string Address) HttpsAddress(string input)
+    {
+        var address = input.Trim().Trim('"', '\'').Trim();
+        if (address.Contains('\\')) throw new ArgumentException("HTTPS site addresses cannot contain backslashes.");
+        var suffix = address.IndexOfAny(['?', '#']);
+        if (suffix >= 0) address = address[..suffix];
+        if (!address.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            var slash = address.IndexOf('/');
+            var authority = slash < 0 ? address : address[..slash];
+            var colon = authority.IndexOf(':');
+            if (colon > 0 && Uri.CheckSchemeName(authority[..colon]))
+            {
+                var port = authority[(colon + 1)..];
+                if (port.Length == 0 || !port.All(char.IsAsciiDigit))
+                    throw new ArgumentException("HTTPS is required for site addresses.");
+            }
+            address = "https://" + address;
+        }
+        Codes.BaseUrl(address);
+        return (new Uri(address, UriKind.Absolute), address);
+    }
+
+    private static string WithoutWebhook(string callback)
+    {
+        if (callback.EndsWith(WebhookPath, StringComparison.OrdinalIgnoreCase)) return callback[..^WebhookPath.Length];
+        if (Uri.TryCreate(callback, UriKind.Absolute, out var uri) && uri.AbsolutePath.EndsWith(WebhookPath, StringComparison.OrdinalIgnoreCase))
+            return uri.GetLeftPart(UriPartial.Path)[..^WebhookPath.Length];
+        return callback;
+    }
+
+    private static string ApplicationPath(string applicationName)
+    {
+        var slash = applicationName.IndexOf('/');
+        return slash < 0 ? "" : applicationName[slash..].TrimEnd('/');
+    }
+
+    private static string SitePath(Uri uri, string site, bool keepPath, IProvisionConsole console)
+    {
+        var path = uri.AbsolutePath.TrimEnd('/');
+        if (path.Length == 0 || keepPath) return path;
+        var answer = CliPrompts.Ask(console, $"Is the path {path} part of the {site} address? yes/no", "no");
+        return string.Equals(answer, "yes", StringComparison.OrdinalIgnoreCase) ? path : "";
+    }
+}
+
 public sealed record ServerConfiguration(string Provider, string Path, bool WebhooksEnabled)
 {
     public static ServerConfiguration Resolve(string primary, string? production, string? programData = null)
@@ -74,29 +157,6 @@ public static class CompanyIdentityCheck
         var db = reader.GetString(0); var company = reader.IsDBNull(1) ? null : reader.GetString(1);
         reader.NextResult(); var code = reader.Read() ? reader.GetString(0) : null;
         return new(db, company, code);
-    }
-}
-public sealed record CatalogResult(bool Accepted, int ExitCode, string Message);
-public static class CatalogCheck
-{
-    public static async Task<CatalogResult> Verify(HttpClient client, string baseUrl, string apiKey, string expected)
-    {
-        try
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Get, Codes.BaseUrl(baseUrl) + "api/v1/catalog");
-            request.Headers.Add("X-Api-Key", apiKey);
-            using var response = await client.SendAsync(request);
-            if ((int)response.StatusCode is 401 or 403) return new(false, 1, $"DocAi does not accept this key yet: has the DBA run register-consumer-{expected}.sql on the DocAi database? DocAi caches consumers for about 60 seconds; try again in a minute.");
-            if ((int)response.StatusCode != 200) return new(false, 2, $"DocAi status {(int)response.StatusCode}. Ask the DocAi administrator to check service health.");
-            try
-            {
-                using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-                if (json.RootElement.GetProperty("consumerCode").GetString() != expected) return new(false, 1, "DocAi consumer code differs. Check registration before activating.");
-                return new(true, 0, "DocAi consumer verified.");
-            }
-            catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException) { return new(false, 2, "Invalid catalog response. Ask the DocAi administrator to check the service version."); }
-        }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException) { return new(false, 2, $"This server cannot reach or does not trust {baseUrl} ({e.GetType().Name}). Check service availability and certificate trust."); }
     }
 }
 public static class SqlOutputWriter

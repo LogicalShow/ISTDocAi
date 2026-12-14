@@ -1,4 +1,5 @@
--- Development seed. Select the migrated ISTDocAi database in SSMS. No SQLCMD mode.
+-- Development seed: the consumer, its secret name and its opening pages. Select the migrated ISTDocAi database in SSMS.
+-- No SQLCMD mode. The AI models are not here: ISTDocAi registers them itself when it creates its database.
 -- BEGIN SETTINGS
 DECLARE @ConsumerCode varchar(100)='FWD-UNF', @ProductCode varchar(100)='FWD', @TenantCode varchar(100)='UNF',
  @Name nvarchar(max)=N'Forwarding Local', @ApiKeyHash varchar(max)=NULL,
@@ -80,87 +81,6 @@ BEGIN TRY
   SET @OpeningAdded=1;
   SET @Changed=1;
  END;
- DECLARE @Models TABLE(ModelId varchar(64),Doc varchar(20),Kind varchar(10),Version smallint,Confidence decimal(4,3),Accuracy decimal(5,4));
- INSERT @Models VALUES('bl-v3','BL','extract',3,.800,.9590),('manifest-v3','MANIFEST','extract',3,.800,.8990),('IST-Classifier-v6','AUTO','classify',2,.500,.9400);
- IF EXISTS(SELECT 1 FROM @Models d JOIN dbo.ModelRegistry m WITH(UPDLOCK,HOLDLOCK) ON m.ModelId=d.ModelId
-  WHERE m.DocumentTypeCode<>d.Doc OR m.Kind<>d.Kind OR m.ShippingLineCode IS NOT NULL OR m.Version<>d.Version
-   OR m.MinFieldConfidence<>d.Confidence OR m.TestFieldAccuracy IS NULL OR m.TestFieldAccuracy<>d.Accuracy)
-  THROW 50018,'Existing model differs; no changes.',1;
- INSERT dbo.ModelRegistry(ModelId,DocumentTypeCode,ShippingLineCode,Kind,Version,Status,MinFieldConfidence,TestFieldAccuracy)
- SELECT d.ModelId,d.Doc,NULL,d.Kind,d.Version,'Testing',d.Confidence,d.Accuracy FROM @Models d
- WHERE NOT EXISTS(SELECT 1 FROM dbo.ModelRegistry m WITH(UPDLOCK,HOLDLOCK) WHERE m.ModelId=d.ModelId);
- IF @@ROWCOUNT>0 SET @Changed=1;
- IF EXISTS(SELECT 1 FROM @Models d LEFT JOIN dbo.MappingProfiles p WITH(UPDLOCK,HOLDLOCK) ON p.ProfileCode=d.ModelId COLLATE Latin1_General_100_BIN2 AND p.DocumentTypeCode=d.Doc
-  WHERE d.Kind='extract' AND p.ProfileId IS NULL) THROW 51205,'Apply ModelMappingProfiles migration first.',1;
- IF EXISTS(SELECT 1 FROM @Models d JOIN dbo.ModelMappingBindings b WITH(UPDLOCK,HOLDLOCK) ON b.ModelId=d.ModelId
-  JOIN dbo.MappingProfiles p ON p.ProfileId=b.ProfileId WHERE d.Kind='extract' AND (p.ProfileCode<>d.ModelId COLLATE Latin1_General_100_BIN2 OR p.DocumentTypeCode<>d.Doc))
-  THROW 51204,'Existing mapping binding differs.',1;
- INSERT dbo.ModelMappingBindings(ModelId,ProfileId)
- SELECT d.ModelId,p.ProfileId FROM @Models d JOIN dbo.MappingProfiles p ON p.ProfileCode=d.ModelId COLLATE Latin1_General_100_BIN2 AND p.DocumentTypeCode=d.Doc
- WHERE d.Kind='extract' AND NOT EXISTS(SELECT 1 FROM dbo.ModelMappingBindings b WHERE b.ModelId=d.ModelId);
- IF @@ROWCOUNT>0 SET @Changed=1;
- DECLARE @Classes TABLE(ClassName varchar(64),Target varchar(20));
- INSERT @Classes VALUES('bill-of-lading','BL'),('cargo-manifest','MANIFEST'),('other',NULL);
- IF EXISTS(SELECT ClassName,TargetDocumentTypeCode FROM dbo.ClassifierClasses WHERE ClassifierModelId='IST-Classifier-v6'
-  EXCEPT SELECT ClassName,Target FROM @Classes)
-  OR EXISTS(SELECT 1 FROM dbo.ClassifierClasses WHERE ClassifierModelId='IST-Classifier-v6' AND ShippingLineCode IS NOT NULL)
-  THROW 50018,'Existing classifier classes differ.',1;
- INSERT dbo.ClassifierClasses(ClassifierModelId,ClassName,TargetDocumentTypeCode,ShippingLineCode)
- SELECT 'IST-Classifier-v6',ClassName,Target,NULL FROM @Classes d
- WHERE NOT EXISTS(SELECT 1 FROM dbo.ClassifierClasses c WITH(UPDLOCK,HOLDLOCK) WHERE c.ClassifierModelId='IST-Classifier-v6' AND c.ClassName=d.ClassName);
- IF @@ROWCOUNT>0 SET @Changed=1;
- -- Use the frozen S14 activation protocol, including mapping/class checks and group retirement.
- DECLARE @ModelId varchar(64);
- DECLARE models CURSOR LOCAL FAST_FORWARD FOR SELECT ModelId FROM @Models ORDER BY CASE Kind WHEN 'extract' THEN 0 ELSE 1 END,ModelId;
- OPEN models; FETCH NEXT FROM models INTO @ModelId;
- WHILE @@FETCH_STATUS=0 BEGIN
-  IF NOT EXISTS(SELECT 1 FROM dbo.ModelRegistry WHERE ModelId=@ModelId AND Status='Active') BEGIN
-   IF NOT EXISTS(SELECT 1 FROM dbo.ModelRegistry WHERE ModelId=@ModelId AND (Status IN ('Draft','Testing') OR (Status='Retired' AND Kind='extract')))
-    THROW 50018,'Model cannot be activated from its current state.',1;
-   UPDATE dbo.ModelRegistry SET Status='Testing' WHERE ModelId=@ModelId;
-   EXEC sys.sp_executesql N'SET XACT_ABORT ON;
-BEGIN TRANSACTION;
-
-DECLARE @doc varchar(20), @line varchar(20), @kind varchar(10);
-SELECT @doc = DocumentTypeCode, @line = ShippingLineCode, @kind = Kind
-FROM dbo.ModelRegistry WITH (UPDLOCK, HOLDLOCK)
-WHERE ModelId = @newModelId AND Status = ''Testing'' AND TestFieldAccuracy >= @minimumAccuracy;
-IF @doc IS NULL THROW 50001, ''The new model is not in Testing or is below the accuracy gate.'', 1;
-IF @kind = ''extract'' AND NOT EXISTS (
-    SELECT 1 FROM dbo.ModelMappingBindings b WITH (UPDLOCK,HOLDLOCK)
-    JOIN dbo.MappingProfiles p WITH (UPDLOCK,HOLDLOCK) ON p.ProfileId=b.ProfileId
-    WHERE b.ModelId=@newModelId AND p.DocumentTypeCode=@doc)
-    THROW 51205, ''Extract activation requires a matching mapping binding; register with -MappingFile.'', 1;
-IF @kind = ''classify''
-BEGIN
-    -- HOLDLOCK protects the class map and target groups until activation commits.
-    IF NOT EXISTS (SELECT 1 FROM dbo.ClassifierClasses WITH (UPDLOCK, HOLDLOCK)
-                   WHERE ClassifierModelId = @newModelId AND TargetDocumentTypeCode IS NOT NULL)
-        THROW 50003, ''A classifier needs at least one routable class before activation.'', 1;
-    IF EXISTS (SELECT 1 FROM dbo.ClassifierClasses AS c WITH (UPDLOCK, HOLDLOCK)
-               WHERE c.ClassifierModelId = @newModelId
-                 AND ((c.TargetDocumentTypeCode IS NULL AND c.ShippingLineCode IS NOT NULL)
-                   OR c.TargetDocumentTypeCode = ''AUTO''
-                   OR (@doc <> ''AUTO'' AND (c.TargetDocumentTypeCode IS NULL OR c.TargetDocumentTypeCode <> @doc))
-                   OR (c.TargetDocumentTypeCode IS NOT NULL AND NOT EXISTS
-                       (SELECT 1 FROM dbo.ModelRegistry AS t WITH (UPDLOCK, HOLDLOCK)
-                        WHERE t.DocumentTypeCode = c.TargetDocumentTypeCode AND t.Kind = ''extract''
-                          AND (t.ShippingLineCode = c.ShippingLineCode OR (t.ShippingLineCode IS NULL AND c.ShippingLineCode IS NULL))))))
-        THROW 50003, ''Classifier targets must identify supported extraction groups or intentional AUTO rejection.'', 1;
-END;
-
-UPDATE dbo.ModelRegistry WITH (HOLDLOCK)
-SET Status = ''Retired'', RetiredAtUtc = SYSUTCDATETIME()
-WHERE DocumentTypeCode = @doc AND Kind = @kind AND Status = ''Active''
-  AND (ShippingLineCode = @line OR (ShippingLineCode IS NULL AND @line IS NULL));
-
-UPDATE dbo.ModelRegistry SET Status = ''Active'', ActivatedAtUtc = SYSUTCDATETIME() WHERE ModelId = @newModelId;
-COMMIT;',N'@newModelId varchar(64),@minimumAccuracy decimal(5,4)',@newModelId=@ModelId,@minimumAccuracy=.6000;
-   SET @Changed=1;
-  END;
-  FETCH NEXT FROM models INTO @ModelId;
- END;
- CLOSE models; DEALLOCATE models;
  COMMIT;
  IF @Changed=0 PRINT 'already applied'; ELSE PRINT 'development seed applied';
  SELECT @Changed AS Changed, @OpeningAdded AS OpeningAdded;

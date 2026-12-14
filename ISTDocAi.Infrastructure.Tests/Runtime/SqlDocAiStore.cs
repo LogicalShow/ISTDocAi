@@ -18,6 +18,7 @@ internal sealed class SqlDocAiStore : IJobRepository, IJobQueue, IOperationStore
     private readonly SqlWebhookOutboxRepository WebhookOutbox;
     private readonly SqlModelCatalogRepository ModelCatalog;
     private readonly SqlRetentionRepository Retention;
+    public RetentionOptions RetentionOptions { get; } = new();
     private readonly SqlConsumerSourceRepository ConsumerSource;
     private readonly SqlUsageReaderRepository UsageReader;
     private readonly SqlModelThresholdSourceRepository ModelThresholdSource;
@@ -33,7 +34,7 @@ internal sealed class SqlDocAiStore : IJobRepository, IJobQueue, IOperationStore
         OperationStore = new SqlOperationStoreRepository(execution);
         WebhookOutbox = new SqlWebhookOutboxRepository(execution);
         ModelCatalog = new SqlModelCatalogRepository(execution);
-        Retention = new SqlRetentionRepository(execution);
+        Retention = new SqlRetentionRepository(execution, Options.Create(RetentionOptions));
         ConsumerSource = new SqlConsumerSourceRepository(execution);
         UsageReader = new SqlUsageReaderRepository(execution, new ISTDocAi.Application.Services.DocAi.PageAllowanceStatusService.PageAllowanceStatusService());
         ModelThresholdSource = new SqlModelThresholdSourceRepository(execution);

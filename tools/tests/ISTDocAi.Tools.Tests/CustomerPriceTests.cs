@@ -71,6 +71,15 @@ public sealed class CustomerPriceTests
         using var output = new MemoryStream(); Assert.Throws<ArgumentException>(() => ReportRenderer.Render("{}", "Ist", "PriceRange", output));
     }
     [Test]
+    public async Task File_names_show_in_the_priced_PDF_and_lines_without_the_word_filter()
+    {
+        var row = Row(); row["fileName"] = "COSTCO price list.pdf";
+        var r = await CustomerPriceReports.Collect(Period, 1, "EGP", async c => { await c(row); await c(Row()); });
+        Assert.That(r.Lines.Select(x => x.FileName), Is.EqualTo(new[] { "COSTCO price list.pdf", "Not recorded" }));
+        using var pdf = PdfDocument.Open(CustomerPriceReports.Pdf(r, "Company", "TEST"));
+        Assert.That(string.Join(" ", pdf.GetPages().Select(x => x.Text)), Does.Contain("COSTCOpricelist.pdf").And.Contain("Notrecorded"));
+    }
+    [Test]
     public async Task PDF_buffer_bound_JSON_cap_and_empty_set()
     {
         async Task Many(Func<Dictionary<string, object?>, Task> c) { for (var i = 0; i < 10001; i++) await c(Row()); }
@@ -88,8 +97,10 @@ public sealed class CustomerPriceTests
             var report = await CustomerPriceReports.CsvFile(path, false, Period, .335m, "EGP", c => c(Row(type: type)));
             Assert.That(report.Lines, Is.Empty);
             var text = File.ReadAllText(path);
-            Assert.That(text, Does.StartWith("\"Time (Egypt)\",\"Time (UTC)\",\"Document type\",\"Pages\",\"Price per page\",\"Currency\",\"Amount\",\"Job id\",\"Run\""));
-            Assert.That(text, Does.Contain("\"'" + type + "\",3,0.335,EGP,1.01,").And.Contain("TOTAL,,,3,,EGP,1.01,,"));
+            Assert.That(text, Does.StartWith("\"Time (Egypt)\",\"Time (UTC)\",\"File name\",\"Document type\",\"Pages\",\"Price per page\",\"Currency\",\"Amount\",\"Job id\",\"Run\""));
+            Assert.That(text, Does.Contain("\"Not recorded\",\"'" + type + "\",3,0.335,EGP,1.01,").And.Contain("TOTAL,,,,3,,EGP,1.01,,"));
+            Assert.That(text.Split("\r\n")[..3].Select(line => line.Split(',').Length), Is.All.EqualTo(10));
+            Assert.That(File.ReadAllBytes(path)[..3], Is.EqualTo(new byte[] { 0xEF, 0xBB, 0xBF }));
             foreach (var existing in new[] { true, false })
             {
                 if (!existing) File.Delete(path);

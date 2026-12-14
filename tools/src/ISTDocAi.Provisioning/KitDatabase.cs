@@ -5,7 +5,9 @@ namespace ISTDocAi.Provisioning;
 
 public class ProvisionEnvironment
 {
+    public virtual bool Elevated => IisDiscovery.IsElevated();
     public virtual string Read(string path) => File.ReadAllText(path);
+    public virtual byte[] ReadBytes(string path) => File.ReadAllBytes(path);
     public virtual void Sql(string connection, string sql) => new ServerEnvironment().Sql(connection, sql);
     public virtual CompanyIdentity Identity(string connection, string product) => CompanyIdentityCheck.Query(connection, product);
 }

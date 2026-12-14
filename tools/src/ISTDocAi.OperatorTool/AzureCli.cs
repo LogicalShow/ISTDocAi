@@ -14,7 +14,7 @@ public sealed record AzureArguments(string Action, Dictionary<string, string> Va
         var identity = args.Length > 1 && args[1] == "identity";
         var action = identity && args.Length > 2 ? args[2] : args.Length > 1 ? args[1] : "";
         if (action is not ("create" or "renew" or "remove-old" or "infra") || identity == (action == "infra")) throw new CliRefusal("Unknown Azure command. Run --help.");
-        string[] allowed = action == "infra" ? ["tenant", "yes"] : action == "remove-old" ? ["tenant", "client-id", "thumbprint", "yes"] : ["tenant", "client-id", "name", "env", "output", "yes"];
+        string[] allowed = action == "infra" ? ["tenant", "yes"] : action == "remove-old" ? ["tenant", "client-id", "thumbprint", "yes"] : ["tenant", "client-id", "name", "env", "months", "output", "yes"];
         var values = new Dictionary<string, string>();
         for (var n = identity ? 3 : 2; n < args.Length; n++)
         {
@@ -30,6 +30,7 @@ public sealed record AzureArguments(string Action, Dictionary<string, string> Va
         if (values.TryGetValue("client-id", out var client)) AzureIdentity.GuidValue(client);
         if (action is "renew" or "remove-old" && !values.ContainsKey("client-id")) throw new CliRefusal("--client-id GUID is required.");
         if (action == "remove-old" && !values.ContainsKey("thumbprint")) throw new CliRefusal("--thumbprint HEX is required.");
+        if (values.TryGetValue("months", out var months)) AzureIdentity.Months(months);
         if (values.TryGetValue("env", out var environment) && environment is not ("dev" or "prod")) throw new CliRefusal("Environment must be dev or prod.");
         return new(action, values);
     }
@@ -38,18 +39,22 @@ public sealed record AzureArguments(string Action, Dictionary<string, string> Va
 public static class AzureCli
 {
     public const string Help = """
-        azure identity create [--tenant GUID] [--env dev|prod] [--name NAME] [--client-id GUID] [--output FOLDER] [--yes]
-        azure identity renew --client-id GUID [--tenant GUID] [--name NAME] [--output FOLDER] [--yes]
+        azure identity create [--tenant GUID] [--env dev|prod] [--name NAME] [--client-id GUID] [--months 1-24] [--output FOLDER] [--yes]
+        azure identity renew --client-id GUID [--tenant GUID] [--name NAME] [--months 1-24] [--output FOLDER] [--yes]
         azure identity remove-old --client-id GUID --thumbprint HEX [--tenant GUID] [--yes]
         azure infra [--tenant GUID] [--yes]
+        create and renew write a new certificate (PFX and JSON). It is valid for --months, 12 by default.
         Browser sign-in; app-registration and role-assignment permissions required. No Azure CLI required.
         --yes skips only the final confirmation; all input, password checks and resource-group confirmation remain.
         """;
-    public static async Task<int> Run(string[] args, IProvisionConsole console)
+    // Only OperatorTool passes the infrastructure action. ServerSetup compiles this file without it.
+    public static async Task<int> Run(string[] args, IProvisionConsole console,
+        Func<AzureArguments, IProvisionConsole, AzureRest, AzureFiles, CancellationToken, Task>? infrastructure = null)
     {
         try
         {
             var arguments = AzureArguments.Parse(args);
+            if (arguments.Action == "infra" && infrastructure is null) throw new CliRefusal("Use OperatorTool for the Azure infrastructure.");
             var tenant = AzureIdentity.GuidValue(arguments.Get("tenant", "").Length > 0 ? arguments.Get("tenant") : CliPrompts.Ask(console, "Tenant GUID"));
             var credential = new InteractiveBrowserCredential(new InteractiveBrowserCredentialOptions { TenantId = tenant });
             using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(40));
@@ -57,7 +62,9 @@ public static class AzureCli
             if (!string.Equals(account.TenantId, tenant, StringComparison.OrdinalIgnoreCase)) throw new CliRefusal("Signed-in tenant differs from requested tenant.");
             console.WriteLine("Signed in: " + account.Username + "; tenant: " + account.TenantId);
             using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(90) };
-            await Execute(arguments, console, new AzureRest(http, credential), new AzureFiles(), tenant, deadline.Token);
+            var rest = new AzureRest(http, credential);
+            if (arguments.Action == "infra") await infrastructure!(arguments, console, rest, new AzureFiles(), deadline.Token);
+            else await Execute(arguments, console, rest, new AzureFiles(), tenant, deadline.Token);
             return 0;
         }
         catch (CliCancelled) { console.WriteLine("Cancelled. Inspect Azure state if an earlier step completed."); return 3; }
@@ -68,7 +75,6 @@ public static class AzureCli
     // Run authenticates and displays account/tenant before entering this fakeable workflow.
     public static async Task Execute(AzureArguments a, IProvisionConsole c, AzureRest rest, AzureFiles files, string tenant, CancellationToken ct = default)
     {
-        if (a.Action == "infra") { await AzureInfra.Execute(a, c, rest, files, ct); return; }
         var identity = new AzureIdentity(rest); JsonObject? app = null;
         var client = a.Get("client-id");
         if (client.Length > 0) app = await identity.Application(client, ct);
@@ -79,16 +85,19 @@ public static class AzureCli
             CliPrompts.Confirm(c, a.Yes); await identity.Replace(app!, keys, ct); c.WriteLine("Credential removed."); return;
         }
         var name = a.Get("name", app?["displayName"]?.GetValue<string>() ?? "docai-" + a.Get("env", "dev") + "-onprem");
-        using var certificate = AzureIdentity.Certificate(name);
+        using var certificate = AzureIdentity.Certificate(name, a.Get("months") is { Length: > 0 } months ? AzureIdentity.Months(months) : AzureIdentity.DefaultMonths);
         if (app is null) await identity.RefuseDuplicate(name, ct);
         var keysBefore = app is null ? null : AzureIdentity.Credentials(app);
-        var folder = Path.GetFullPath(a.Get("output", "").Length > 0 ? a.Get("output") : CliPrompts.Ask(c, "Private PFX output folder", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DocAi", "backups")));
+        var folder = Path.GetFullPath(a.Get("output", "").Length > 0 ? a.Get("output") : CliPrompts.Ask(c, "Private PFX output folder", AzureIdentityQuestions.DefaultFolder));
         var exportName = a.Action == "renew" || app is not null ? name + "-" + certificate.Thumbprint : name;
         files.Validate(folder, exportName);
-        c.Write("PFX password (hidden): "); var password = CliPrompts.Hidden(c);
-        c.Write("Repeat PFX password (hidden): "); var repeated = CliPrompts.Hidden(c);
-        if (password.Length == 0 || password != repeated) throw new CliRefusal("PFX passwords must be nonempty and match.");
-        repeated = "";
+        c.WriteLine("Choose a password for the new PFX file. It cannot be recovered later.");
+        var password = CliPrompts.Password(c, "PFX password");
+        while (password.Length == 0 || password != CliPrompts.Password(c, "Repeat PFX password"))
+        {
+            c.WriteLine(password.Length == 0 ? "The password cannot be empty." : "The passwords do not match. Type both again.");
+            password = CliPrompts.Password(c, "PFX password");
+        }
         c.WriteLine($"{(app is null ? "Create application and service principal" : "Append public certificate to existing application")} {name}; client {client}; tenant {tenant}; expires {certificate.NotAfter:u}. Private export: {Path.Combine(folder, exportName + ".pfx")}");
         CliPrompts.Confirm(c, a.Yes);
         // Export before any remote mutation so a failed export cannot strand an inaccessible remote credential.
@@ -107,6 +116,7 @@ public static class AzureCli
         files.Sidecar(folder, exportName, AzureIdentity.Sidecar(tenant, client, principal, certificate));
         c.WriteLine("Identity JSON: " + Path.Combine(folder, exportName + ".json"));
         c.WriteLine("Send the PFX to IT; send its password through a different channel.");
-        if (a.Action == "renew") c.WriteLine("Next: ServerSetup identity-renew on the server; verify /health/ready and an extraction; then azure identity remove-old --client-id " + client + " --thumbprint OLD_HEX. Keep the old certificate until verified.");
+        SetupFlow.Show(c, a.Action == "renew" ? SetupOutcome.OperatorIdentityRenewed :
+            a.Get("env", "dev") == "prod" ? SetupOutcome.OperatorServerIdentityCreated : SetupOutcome.OperatorDeveloperIdentityCreated);
     }
 }

@@ -1,5 +1,7 @@
 using NUnit.Framework;
 using Assert = ISTDocAi.Tools.Tests.PortAssert;
+using ISTDocAi.DevSetup;
+using ISTDocAi.OperatorTool;
 using ISTDocAi.Provisioning;
 using ISTDocAi.Application.Common.Interfaces.DocAi.Persistence;
 using ISTDocAi.Infrastructure.Services.DocAi.Intake;
@@ -8,6 +10,7 @@ using ISTDocAi.Infrastructure.Configuration.DocAi;
 using ISTDocAi.Domain.Dtos.DocAi;
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using System.Xml;
 using Microsoft.Data.SqlClient;
 
@@ -35,6 +38,13 @@ public sealed class StageBCliTests : ISTDocAi.Tools.Tests.GuardedToolTests
     {
         var console = new FakeConsole("abc\bD\r");
         Assert.Equal("abD", CliPrompts.Hidden(console)); Assert.Equal(Environment.NewLine, console.Output.ToString());
+        console = new FakeConsole("abc\bD\r");
+        Assert.Equal("abD", CliPrompts.Password(console, "PFX password"));
+        const string erase = "\b \b";
+        Assert.Equal("PFX password (visible while you type): abc" + erase + "D" + erase + erase + erase + "********" + Environment.NewLine, console.Output.ToString());
+        console = new FakeConsole(new string('x', 70) + "\r");
+        Assert.Equal(new string('x', 70), CliPrompts.Password(console, "PFX password"));
+        Assert.Contains(new string('x', 60) + new string('*', 10) + erase, console.Output.ToString());
     }
     [Test]
     public void Prompt_defaults_and_cancellation()
@@ -89,6 +99,24 @@ public sealed class StageBDiscoveryTests : ISTDocAi.Tools.Tests.GuardedToolTests
     public void Kit_reference_attribute_variants(string xml, bool expected) => Assert.Equal(expected, IisDiscovery.KitConfig(xml));
     [Test]
     public void Dtd_refused() => Assert.Throws<XmlException>(() => IisDiscovery.KitConfig("<!DOCTYPE configuration [<!ENTITY x 'bad'>]><configuration/>"));
+    [Test]
+    public void Status_listing_failure_explains_elevation([Values] bool kit, [Values("app", "vdir", "apppool")] string failedList)
+    {
+        var args = CliArguments.Parse(["status"], kit);
+        var error = Assert.Throws<CliEnvironment>(() => IisDiscovery.Select(args, kit, new StageBCliTests.FakeConsole(""),
+            command => command[1] == failedList ? throw new CliEnvironment("IIS command failed. Check IIS configuration and permissions.") : "<appcmd/>",
+            () => false));
+        Assert.Equal("status needs an administrator terminal: it lists IIS applications and reads protected files.", error.Message);
+    }
+    [TestCase(true, "IIS command failed. Check IIS configuration and permissions.")]
+    [TestCase(false, "IIS appcmd is missing. Install IIS management tools or use --path with --pool-account.")]
+    public void Status_preserves_specific_or_elevated_IIS_errors(bool elevated, string message)
+    {
+        var args = CliArguments.Parse(["status"], true);
+        var error = Assert.Throws<CliEnvironment>(() => IisDiscovery.Select(args, true, new StageBCliTests.FakeConsole(""),
+            _ => throw new CliEnvironment(message), () => elevated));
+        Assert.Equal(message, error.Message);
+    }
     [Test, Category("Machine")]
     public void Candidate_checks_only_sample_temp_config()
     {
@@ -103,6 +131,93 @@ public sealed class StageBDiscoveryTests : ISTDocAi.Tools.Tests.GuardedToolTests
             Assert.False(IisDiscovery.Candidate(folder, true));
         }
         finally { Directory.Delete(folder, true); }
+    }
+}
+public sealed class StageBStatusTests : ISTDocAi.Tools.Tests.GuardedToolTests
+{
+    private const string AdminMessage = "status needs an administrator terminal: it lists IIS applications and reads protected files.";
+    private const string DeniedDetails = "DO-NOT-PRINT";
+    private const string KitSecrets = "docai.secrets.config";
+    private const string PrimarySettings = "appsettings.json";
+    private const string ProductionSettings = "appsettings.Production.json";
+    private const string WebhookSecrets = "webhook-secrets.json";
+    private DirectoryInfo folder = null!;
+
+    [SetUp]
+    public void CreateFolder() => folder = Directory.CreateTempSubdirectory("docai-status-");
+
+    [TearDown]
+    public void RemoveFolder() => folder.Delete(true);
+
+    [Test]
+    public async Task Status_with_unrecognized_path_explains_elevation_only_when_unelevated([Values] bool kit, [Values] bool elevated)
+    {
+        var console = new StageBCliTests.FakeConsole("");
+        var code = await ProvisionRunner.Run(StatusArguments(Path.Combine(folder.FullName, "unrecognized")), kit, console, new StatusEnvironment(elevated));
+        Assert.Equal(elevated ? 1 : 2, code);
+        Assert.StartsWith(elevated ? "Wrong application folder. Select the installed application." : AdminMessage, console.Output.ToString());
+    }
+
+    [TestCase(KitSecrets, false)]
+    [TestCase(PrimarySettings, false)]
+    [TestCase(ProductionSettings, false)]
+    [TestCase(WebhookSecrets, false)]
+    [TestCase(KitSecrets, true)]
+    [TestCase(PrimarySettings, true)]
+    [TestCase(ProductionSettings, true)]
+    [TestCase(WebhookSecrets, true)]
+    public async Task Status_handles_denied_file_reads_without_disclosing_details(string fileName, bool elevated)
+    {
+        var kit = fileName == KitSecrets;
+        CreateCandidate(kit);
+        var deniedPath = kit ? Path.Combine(folder.FullName, "App_Data", fileName) : Path.Combine(folder.FullName, fileName);
+        if (elevated)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(deniedPath)!);
+            File.WriteAllText(deniedPath, DeniedDetails);
+        }
+        var console = new StageBCliTests.FakeConsole("");
+        var code = await ProvisionRunner.Run(StatusArguments(folder.FullName), kit, console, new StatusEnvironment(elevated, deniedPath));
+        var output = console.Output.ToString();
+        Assert.Equal(elevated && kit ? 1 : 2, code);
+        var expected = !elevated ? AdminMessage : kit ? "Could not load kit secrets; contents suppressed." : "Run from an administrator terminal.";
+        Assert.Contains(expected, output);
+        Assert.DoesNotContain(DeniedDetails, output);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Readable_application_with_no_secrets_can_show_status_without_elevation(bool kit)
+    {
+        CreateCandidate(kit);
+        var console = new StageBCliTests.FakeConsole("");
+        Assert.Equal(0, await ProvisionRunner.Run(StatusArguments(folder.FullName), kit, console, new StatusEnvironment(false)));
+        var output = console.Output.ToString();
+        Assert.Contains(kit ? "not provisioned" : "Protected file exists: no", output);
+        Assert.DoesNotContain(AdminMessage, output);
+    }
+
+    private static string[] StatusArguments(string path) => ["status", "--path", path, "--pool-account", "IIS AppPool\\Test"];
+
+    private void CreateCandidate(bool kit)
+    {
+        if (kit)
+        {
+            File.WriteAllText(Path.Combine(folder.FullName, "Web.config"), "<configuration><appSettings file='App_Data/docai.secrets.config'/></configuration>");
+        }
+        else
+        {
+            File.WriteAllText(Path.Combine(folder.FullName, IisDiscovery.ServiceAssemblyFileName), "");
+            var config = JsonSerializer.Serialize(new { DocAi = new { Secrets = new { ProtectedFile = new { Path = Path.Combine(folder.FullName, WebhookSecrets) } } } });
+            File.WriteAllText(Path.Combine(folder.FullName, PrimarySettings), config);
+        }
+    }
+
+    private sealed class StatusEnvironment(bool elevated, string? deniedPath = null) : ProvisionEnvironment
+    {
+        public override bool Elevated => elevated;
+        public override string Read(string path) => path == deniedPath ? throw new UnauthorizedAccessException(DeniedDetails) : base.Read(path);
+        public override byte[] ReadBytes(string path) => path == deniedPath ? throw new UnauthorizedAccessException(DeniedDetails) : base.ReadBytes(path);
     }
 }
 public sealed class StageBConfigurationTests : ISTDocAi.Tools.Tests.GuardedToolTests
@@ -153,24 +268,58 @@ public sealed class StageBConfigurationTests : ISTDocAi.Tools.Tests.GuardedToolT
 }
 public sealed class StageBCatalogTests : ISTDocAi.Tools.Tests.GuardedToolTests
 {
-    [TestCase(200, "{\"consumerCode\":\"FWD-UNF\"}", true, 0)]
-    [TestCase(200, "{\"consumerCode\":\"FWD-OTHER\"}", false, 1)]
+    [TestCase(200, "{\"Value\":{\"ConsumerCode\":\"FWD-UNF\",\"Items\":[],\"AutoDetect\":[]},\"IsSuccess\":true,\"IsFailure\":false}", true, 0)]
+    [TestCase(200, "{\"Value\":{\"ConsumerCode\":\"FWD-OTHER\"},\"IsSuccess\":true}", false, 1)]
+    [TestCase(200, "{\"Value\":{\"ConsumerCode\":\"fwd-unf\"},\"IsSuccess\":true}", false, 1)]
     [TestCase(401, "DO-NOT-PRINT", false, 1)]
     [TestCase(403, "DO-NOT-PRINT", false, 1)]
     [TestCase(500, "DO-NOT-PRINT", false, 2)]
-    [TestCase(200, "malformed DO-NOT-PRINT", false, 2)]
-    [TestCase(200, "{}", false, 2)]
     public async Task Catalog_checks_status_and_exact_consumer(int status, string body, bool accepted, int exit)
     {
         using var client = new HttpClient(new Handler(status, body));
         var result = await CatalogCheck.Verify(client, "https://docai.example/", "DO-NOT-PRINT", "FWD-UNF");
         Assert.Equal(accepted, result.Accepted); Assert.Equal(exit, result.ExitCode); Assert.DoesNotContain("DO-NOT-PRINT", result.Message);
     }
+    // KitContractFixtureTests proves that the real service returns exactly this recorded response.
+    [TestCase("TEST", 0, "DocAi consumer verified.")]
+    [TestCase("OTHER", 1, "DocAi consumer code differs.")]
+    public async Task Kit_activation_reads_the_recorded_service_response(string consumer, int exit, string message)
+    {
+        using var recorded = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "ContractFixtures", "catalog.json")));
+        using var client = new HttpClient(new Handler(recorded.RootElement.GetProperty("status").GetInt32(), recorded.RootElement.GetProperty("bodyText").GetString()!));
+        var result = await CatalogCheck.Verify(client, "https://docai.example/", "DO-NOT-PRINT", consumer);
+        Assert.Equal(exit == 0, result.Accepted); Assert.Equal(exit, result.ExitCode); Assert.Contains(message, result.Message);
+    }
+    [TestCase("malformed DO-NOT-PRINT")]
+    [TestCase("[]")]
+    [TestCase("{}")]
+    [TestCase("{\"consumerCode\":\"FWD-UNF\"}")]
+    [TestCase("{\"Value\":{\"ConsumerCode\":\"FWD-UNF\"}}")]
+    [TestCase("{\"Value\":{\"ConsumerCode\":\"FWD-UNF\"},\"IsSuccess\":false}")]
+    [TestCase("{\"Value\":{\"ConsumerCode\":\"FWD-UNF\"},\"IsSuccess\":\"true\"}")]
+    [TestCase("{\"Value\":{\"ConsumerCode\":\"FWD-UNF\"},\"isSuccess\":true}")]
+    [TestCase("{\"IsSuccess\":true}")]
+    [TestCase("{\"IsSuccess\":true,\"Value\":null}")]
+    [TestCase("{\"IsSuccess\":true,\"Value\":[]}")]
+    [TestCase("{\"IsSuccess\":true,\"value\":{\"ConsumerCode\":\"FWD-UNF\"}}")]
+    [TestCase("{\"IsSuccess\":true,\"Value\":{}}")]
+    [TestCase("{\"IsSuccess\":true,\"Value\":{\"ConsumerCode\":null}}")]
+    [TestCase("{\"IsSuccess\":true,\"Value\":{\"ConsumerCode\":123}}")]
+    [TestCase("{\"IsSuccess\":true,\"Value\":{\"consumerCode\":\"FWD-UNF\"}}")]
+    public async Task Invalid_catalog_is_refused_without_response_details(string body)
+    {
+        using var client = new HttpClient(new Handler(200, body));
+        var result = await CatalogCheck.Verify(client, "https://docai.example/", "DO-NOT-PRINT", "FWD-UNF");
+        Assert.False(result.Accepted);
+        Assert.Equal(2, result.ExitCode);
+        Assert.Equal("Invalid catalog response. Ask the DocAi administrator to check the service version.", result.Message);
+    }
     private sealed class Handler(int status, string body) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            Assert.Equal("https://docai.example/api/v1/catalog", request.RequestUri!.AbsoluteUri);
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal("https://docai.example/api/v2/catalog", request.RequestUri!.AbsoluteUri);
             Assert.Equal("DO-NOT-PRINT", request.Headers.GetValues("X-Api-Key").Single());
             return Task.FromResult(new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent(body) });
         }
@@ -200,6 +349,90 @@ public sealed class StageBSqlWriterTests : ISTDocAi.Tools.Tests.GuardedToolTests
             Assert.True(SqlOutputWriter.Identical(File.ReadAllBytes(path), "SELECT N'????';"));
         }
         finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
+    }
+}
+
+[NonParallelizable]
+public sealed class SqlExportArgumentTests
+{
+    private DirectoryInfo folder = null!;
+    private string previousDirectory = null!;
+
+    [SetUp]
+    public void CreateEmptyWorkingDirectory()
+    {
+        previousDirectory = Directory.GetCurrentDirectory();
+        folder = Directory.CreateTempSubdirectory("docai-sql-export-");
+        Directory.SetCurrentDirectory(folder.FullName);
+    }
+
+    [TearDown]
+    public void RestoreWorkingDirectory()
+    {
+        Directory.SetCurrentDirectory(previousDirectory);
+        folder.Delete(true);
+    }
+
+    [Test]
+    public async Task Export_option_shows_help_or_refuses_without_creating_anything(
+        [Values("kit", "server", "operator", "dev")] string tool,
+        [Values("--help", "-h", "--unknown")] string option)
+    {
+        var console = new StageBCliTests.FakeConsole("");
+        var code = await Export(tool, option, console);
+        Assert.Empty(folder.EnumerateFileSystemInfos());
+        var output = console.Output.ToString().TrimEnd();
+        if (option is "--help" or "-h")
+        {
+            var help = tool switch { "kit" => ProvisionHelp.Kit, "server" => ServerSetupRunner.Help, "dev" => DevSetupRunner.Help, _ => OperatorCli.Help };
+            Assert.Equal(0, code);
+            Assert.StartsWith(help, output);
+        }
+        else
+        {
+            var message = tool switch
+            {
+                "kit" => "Unknown command. Run --help.",
+                "server" => "Unknown or duplicate option. Run --help.",
+                "dev" => "Unknown or incomplete option. Run --help.",
+                _ => "REFUSED: Unknown command. Run --help."
+            };
+            Assert.Equal(1, code);
+            Assert.StartsWith(message, output);
+        }
+    }
+
+    [Test]
+    public async Task Export_accepts_folder_names_containing_dashes(
+        [Values("kit", "server", "operator", "dev")] string tool, [Values("export", "export--sql")] string target)
+    {
+        Assert.Equal(0, await Export(tool, target, new StageBCliTests.FakeConsole("")));
+        string[] expected = tool switch
+        {
+            "kit" => ["CreateAIDocumentTables.sql"],
+            "server" => ["app-login.sql"],
+            "dev" => ["CreateAIDocumentTables.sql", "ISTDocAi-DevSeed.sql"],
+            _ => ["Reverse-TopUp.sql", "TopUp-Pages.sql"]
+        };
+        Assert.Equal(expected, Directory.EnumerateFiles(target).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToArray());
+    }
+
+    private static Task<int> Export(string tool, string value, IProvisionConsole console)
+    {
+        string[] args = ["--export-sql", value];
+        return tool switch
+        {
+            "kit" => ProvisionRunner.Run(args, true, console),
+            "server" => ServerSetupRunner.Execute(args, new ServerEnvironment(), console),
+            "dev" => DevSetupRunner.Execute(args, new NonElevatedSetupEnvironment(), console),
+            _ => OperatorCli.Run(args, console)
+        };
+    }
+
+    private sealed class NonElevatedSetupEnvironment : SetupEnvironment
+    {
+        public override bool Elevated => false;
+        public override bool PauseAtExit => false;
     }
 }
 

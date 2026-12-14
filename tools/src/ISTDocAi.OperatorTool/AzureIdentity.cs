@@ -8,13 +8,17 @@ namespace ISTDocAi.OperatorTool;
 
 public sealed class AzureIdentity(AzureRest rest)
 {
-    public static X509Certificate2 Certificate(string name)
+    public const int DefaultMonths = 12;
+    // A leaked PFX keeps working until it expires, so two years is the limit.
+    public static int Months(string value) => int.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var months) && months is >= 1 and <= 24
+        ? months : throw new CliRefusal("Certificate lifetime must be a whole number of months from 1 to 24.");
+    public static X509Certificate2 Certificate(string name, int months = DefaultMonths)
     {
         if (!Regex.IsMatch(name, @"\A[A-Za-z0-9][A-Za-z0-9-]{0,79}\z")) throw new CliRefusal("Identity name must contain only letters, digits and hyphens (1..80).");
         using var rsa = RSA.Create(3072);
         var request = new CertificateRequest("CN=" + name, rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
-        return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddMonths(12));
+        return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddMonths(months));
     }
     public static JsonObject PublicKey(X509Certificate2 certificate) => new()
     {

@@ -1,4 +1,5 @@
-﻿using ISTDocAi.Provisioning;
+﻿using System.Globalization;
+using ISTDocAi.Provisioning;
 
 namespace ISTDocAi.OperatorTool;
 
@@ -19,13 +20,20 @@ public sealed partial class OperatorMenu(IProvisionConsole console)
         try { priceStatus = await (PriceStatusReader ?? AzurePriceStatus.Read)(server!, database, TrustServerCertificate == true); }
         catch (Exception) { priceStatus = null; }
     }
-    public const string Text = """
-        ISTDocAi Operator
+    internal const string Purpose = """
+        Daily work on the running DocAi service: customer pages and balance, reports, and AI models.
+        OperatorTool does not install anything. No administrator terminal needed.
+        """;
+    internal const string Steps = """
+        No fixed order. The tool asks for the SQL connection on first use.
+        New model version: 4 > 2. A new server registers its first AI models by itself.
+        """;
+    public const string Text = "ISTDocAi Operator\n" + Purpose + "\n" + Steps + "\n\n" + """
         1) Pages & balance
         2) Customer reports
         3) IST reports
         4) Models
-        5) Setup & administration
+        5) Setup & administration (create or renew the Azure certificate PFX)
         9) Show all commands (command line)
         c) Change SQL connection
         0) Exit
@@ -51,9 +59,15 @@ public sealed partial class OperatorMenu(IProvisionConsole console)
             console.Write("Choice: ");
             var choice = console.ReadLine()?.Trim();
             if (choice is null) return 0;
+            if (section is not null)
+            {
+                if (!int.TryParse(choice, out var n) || n < 0 || n > new[] { 6, 6, 4, 9, 5 }[int.Parse(section) - 1])
+                { console.WriteLine("Invalid choice. Try again."); continue; }
+                choice = n.ToString(CultureInfo.InvariantCulture);
+            }
             if (choice == "0") { if (section is null) return 0; section = null; continue; }
             if (section is null && choice is "1" or "2" or "3" or "4" or "5") { section = choice; continue; }
-            if (!(section is null ? choice is "9" or "c" : int.TryParse(choice, out var n) && n >= 1 && n <= new[] { 6, 6, 4, 9, 5 }[int.Parse(section) - 1]))
+            if (section is null && choice is not ("9" or "c"))
             { console.WriteLine("Invalid choice. Try again."); continue; }
             try
             {

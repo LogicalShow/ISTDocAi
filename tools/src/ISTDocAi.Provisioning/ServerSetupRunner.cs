@@ -9,11 +9,14 @@ namespace ISTDocAi.Provisioning;
 public static class ServerSetupRunner
 {
     public const string OwnedMarker = ".istdocai-setup";
-    public const string Help = """
+    public const string Help = SetupToolMenus.ServerPurpose + "\n\n" + Commands;
+    private const string Commands = """
         ISTDocAi.ServerSetup.exe package|install|update|remove|check|identity-renew [--yes] [--help]
-        ISTDocAi.ServerSetup.exe apply|status [pairing options] [--yes] [--help]
+        ISTDocAi.ServerSetup.exe azure identity [create|renew] (creates the certificate PFX; same options as OperatorTool)
+        ISTDocAi.ServerSetup.exe apply|status [--site NAME | --path FOLDER --pool-account ACCOUNT] [pairing options] [--yes] [--help]
         ISTDocAi.ServerSetup.exe --export-sql FOLDER
-        All paths are requested at runtime. package, help and status need no elevation.
+        package, help and --export-sql need no elevation.
+        status requires an administrator terminal. Use --path FOLDER with --pool-account ACCOUNT to select an application missing from the IIS list.
         install/update/remove/apply/check/identity-renew require an administrator terminal. --yes skips final confirmation only.
         install continues a partial journal; remove keeps database, imported certificate and secrets.
         Exit: 0 success; 1 invalid/refused; 2 environment/action needed; 3 cancelled.
@@ -26,21 +29,27 @@ public static class ServerSetupRunner
         if (journal.Version != 1 || journal.Install is null || journal.Started.Any(s => !ServerSetupModel.InstallSteps.Contains(s))) throw new CliRefusal("Unsupported setup journal.");
         return journal;
     }
-    public static async Task<int> Execute(string[] args, ServerEnvironment env, IProvisionConsole console)
+    public static Task<int> Execute(string[] args, ServerEnvironment env, IProvisionConsole console, bool requireRemovalToken = false)
+        => SetupFlow.Track(console, SetupFlow.Match(SetupFlow.ServerTool, args),
+            tracked => ExecuteCore(args, env, tracked, requireRemovalToken));
+
+    private static async Task<int> ExecuteCore(string[] args, ServerEnvironment env, IProvisionConsole console, bool requireRemovalToken)
     {
         try
         {
-            if (args.Length == 0 || args is ["--help"] or ["-h"]) { console.WriteLine(Help); return 0; }
-            if (args is ["--export-sql", var folder])
+            if (args.Length == 0 || args is ["--help"] or ["-h"] or ["--export-sql", "--help" or "-h"]) { console.WriteLine(Help); return 0; }
+            if (args is ["--export-sql", var folder] && !folder.StartsWith("--", StringComparison.Ordinal))
             {
                 var path = Path.Combine(Path.GetFullPath(folder.Trim('"')), "app-login.sql");
                 if (env.Exists(path)) throw new CliRefusal("SQL export refuses to overwrite existing files.");
                 env.Write(path, ServerSetupModel.AppLoginSql("WINDOWS_DOMAIN\\APP_ACCOUNT"));
-                console.WriteLine("SQL exported: replace WINDOWS_DOMAIN\\APP_ACCOUNT with the pool's Windows account; run on master with login/role permissions. DocAi creates and owns its database."); return 0;
+                console.WriteLine("SQL exported: replace WINDOWS_DOMAIN\\APP_ACCOUNT with the pool's Windows account.");
+                SetupFlow.Show(console, SetupOutcome.ServerLoginExported);
+                return 0;
             }
             if (args[0] is "apply" or "status")
             {
-                if (args.Contains("--help")) { console.WriteLine(ProvisionHelp.Server + Environment.NewLine + Help); return 0; }
+                if (args.Contains("--help")) { console.WriteLine(ProvisionHelp.Server + Environment.NewLine + Commands); return 0; }
                 if (!args.Contains("--site") && !args.Contains("--path"))
                 {
                     ServerJournal? journal = null;
@@ -50,20 +59,33 @@ public static class ServerSetupRunner
                 }
                 return await ProvisionRunner.Run(args, false, console);
             }
+            if (args[0] == "azure")
+            {
+                if (args.Contains("--help")) { console.WriteLine(Help); return 0; }
+                ServerInstall? installed = null;
+                // The ids of this server are only defaults, so a missing or private journal is no problem.
+                try { installed = Load(env)?.Install; } catch (Exception) { }
+                return await env.AzureIdentity(args, installed, console);
+            }
             if (!new[] { "package", "install", "update", "remove", "check", "identity-renew" }.Contains(args[0]) || args.Skip(1).Any(a => a is not ("--yes" or "--help")) || args.Skip(1).Distinct().Count() != args.Length - 1)
                 throw new CliRefusal("Unknown or duplicate option. Run --help.");
             if (args.Contains("--help")) { console.WriteLine(Help); return 0; }
             var yes = args.Contains("--yes");
             if (args[0] == "package") return Package(env, console, yes);
             if (!env.Elevated) throw new CliEnvironment("Run from an administrator terminal.");
-            if (args[0] == "check") return await Check(Load(env) ?? throw new CliRefusal("No installation journal found."), env, console);
-            if (args[0] == "install" && Load(env) is { Complete: true, Removing: false }) { console.WriteLine("already installed"); return 0; }
+            if (args[0] == "check") return await Check(Load(env) ?? throw NotInstalled(console, "No installation journal found."), env, console);
+            if (args[0] == "install" && Load(env) is { Complete: true, Removing: false })
+            {
+                console.WriteLine("already installed");
+                SetupFlow.Show(console, SetupOutcome.ServerInstalled);
+                return 0;
+            }
             using var commandLock = env.Lock();
             var state = Load(env);
             if (args[0] == "install") return await Install(state, env, console, yes);
-            if (state is null) throw new CliRefusal("Not installed by this tool.");
+            if (state is null) throw NotInstalled(console, "Not installed by this tool.", remove: args[0] == "remove");
             if (args[0] == "identity-renew") return await IdentityRenew(state, env, console, yes);
-            if (args[0] == "remove") return Remove(state, env, console, yes);
+            if (args[0] == "remove") return Remove(state, env, console, yes, requireRemovalToken);
             return await Update(state, env, console, yes);
         }
         catch (SqlException e) when (e.Number is >= 50000 and <= 51999) { console.WriteLine("REFUSED: " + e.Message); return 1; }
@@ -73,11 +95,23 @@ public static class ServerSetupRunner
         catch (UnauthorizedAccessException) { console.WriteLine("Run from an administrator terminal."); return 2; }
         catch (Exception) { console.WriteLine("ACTION NEEDED: Setup failed; details suppressed to protect secrets. Check permissions and configuration; inspect the journal before rerunning."); return 2; }
     }
+    private static CliRefusal NotInstalled(IProvisionConsole console, string message, bool remove = false)
+    {
+        if (remove) SetupFlow.Nothing(console);
+        else SetupFlow.Show(console, SetupOutcome.ServerNotInstalled);
+        return new(message);
+    }
+    private static void ConfirmUnchanged(IProvisionConsole console, bool yes, SetupRoute route)
+    {
+        try { CliPrompts.Confirm(console, yes); }
+        catch (CliCancelled) { SetupFlow.Unchanged(console, route); throw; }
+    }
+
     private static string AskPath(IProvisionConsole c, string label, string? fallback = null) => Path.GetFullPath(CliPrompts.Ask(c, label, fallback).Trim().Trim('"'));
     private static JsonObject Object(ServerEnvironment env, string path) => JsonNode.Parse(env.Read(path), null, new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true })!.AsObject();
     private static ServerSettings Settings(ServerEnvironment env, string folder)
     {
-        if (!env.Exists(Path.Combine(folder, "app", "ISTDocAi.UI.Server.dll"))) throw new CliRefusal("Package app/ISTDocAi.UI.Server.dll is missing.");
+        if (!env.Exists(Path.Combine(folder, "app", IisDiscovery.ServiceAssemblyFileName))) throw new CliRefusal($"Package app/{IisDiscovery.ServiceAssemblyFileName} is missing.");
         var settings = JsonSerializer.Deserialize<ServerSettings>(env.Read(Path.Combine(folder, "server-settings.json")), Json) ?? throw new CliRefusal("server-settings.json is missing or invalid.");
         ServerSetupModel.ValidateIdentity(settings.TenantId, settings.ClientId, settings.Thumbprint, settings.NotAfter);
         ServerSetupModel.Endpoint(settings.BlobEndpoint); ServerSetupModel.Endpoint(settings.DocumentIntelligenceEndpoint);
@@ -111,7 +145,7 @@ public static class ServerSetupRunner
             Check(document.RootElement);
         }
     }
-    private static string PackageFolder(ServerEnvironment env, IProvisionConsole c) => AskPath(c, "Package folder", env.Exists(Path.Combine(env.ExecutableFolder, "app", "ISTDocAi.UI.Server.dll")) && env.Exists(Path.Combine(env.ExecutableFolder, "server-settings.json")) ? env.ExecutableFolder : null);
+    private static string PackageFolder(ServerEnvironment env, IProvisionConsole c) => AskPath(c, "Package folder", env.Exists(Path.Combine(env.ExecutableFolder, "app", IisDiscovery.ServiceAssemblyFileName)) && env.Exists(Path.Combine(env.ExecutableFolder, "server-settings.json")) ? env.ExecutableFolder : null);
     private static int Package(ServerEnvironment env, IProvisionConsole c, bool yes)
     {
         var source = AskPath(c, "ISTDocAi folder");
@@ -127,7 +161,7 @@ public static class ServerSetupRunner
         var infra = infraPath.Length == 0 ? new JsonObject() : Object(env, Path.GetFullPath(infraPath));
         var blob = ServerSetupModel.Endpoint(infra["blobEndpoint"]?["value"]?.GetValue<string>() ?? CliPrompts.Ask(c, "Blob account URL"));
         var di = ServerSetupModel.Endpoint(infra["documentIntelligenceEndpoint"]?["value"]?.GetValue<string>() ?? CliPrompts.Ask(c, "Document Intelligence endpoint"));
-        c.WriteLine("Publish framework-dependent Release app to " + output); CliPrompts.Confirm(c, yes);
+        c.WriteLine("Publish framework-dependent Release app to " + output); ConfirmUnchanged(c, yes, SetupRoute.ServerPackage);
         env.CreateFolder(output);
         if (env.Process("dotnet", "publish", Path.Combine(source, "ISTDocAi.UI", "ISTDocAi.UI.Server"), "-c", "Release", "--self-contained", "false", "-p:BuildClient=false", "-o", Path.Combine(output, "app")).Code != 0)
             throw new CliEnvironment("dotnet publish failed. Inspect build configuration; choose a new output folder for retry.");
@@ -135,7 +169,9 @@ public static class ServerSetupRunner
         var settings = new ServerSettings(tenant, client, thumb, expiry, blob, di, typeof(ServerSetupRunner).Assembly.GetName().Version?.ToString() ?? "1", DateTimeOffset.UtcNow);
         env.Write(Path.Combine(output, "server-settings.json"), JsonSerializer.Serialize(settings, Json));
         env.CopyExecutable(Path.Combine(output, "ISTDocAi.ServerSetup.exe"));
-        c.WriteLine("DONE package (non-secret). Deliver the identity PFX and its password separately."); return 0;
+        c.WriteLine("DONE package (non-secret).");
+        SetupFlow.Show(c, SetupOutcome.ServerPackageBuilt);
+        return 0;
     }
     private static void Prerequisites(ServerEnvironment env, IProvisionConsole c)
     {
@@ -180,7 +216,6 @@ public static class ServerSetupRunner
         }
         return new(package, site, host, port, certificates[selected - 1].Thumbprint, folder, account, server, database, trust, tenant, client, thumb, pfx);
     }
-    private static string Password(IProvisionConsole c, string label) { c.Write(label + ": "); return CliPrompts.Hidden(c); }
     private static void Step(ServerJournal j, string step, ServerEnvironment env, Action action)
     {
         if (j.Done.Contains(step)) return;
@@ -205,7 +240,12 @@ public static class ServerSetupRunner
     private static async Task<int> Install(ServerJournal? j, ServerEnvironment env, IProvisionConsole c, bool yes)
     {
         if (j?.Removing == true) throw new CliRefusal("Removal is incomplete. Rerun remove.");
-        if (j?.Complete == true) { c.WriteLine("already installed"); return 0; }
+        if (j?.Complete == true)
+        {
+            c.WriteLine("already installed");
+            SetupFlow.Show(c, SetupOutcome.ServerInstalled);
+            return 0;
+        }
         Prerequisites(env, c);
         var package = j?.Install.Package ?? PackageFolder(env, c); var settings = Settings(env, package);
         j ??= new ServerJournal { Install = Questions(env, c, package, settings) }; var i = j.Install;
@@ -221,10 +261,10 @@ public static class ServerSetupRunner
         }
         if (!j.Done.Contains("certificate"))
         {
-            pfxPassword = Password(c, "PFX password");
+            pfxPassword = CliPrompts.Password(c, "PFX password");
             if (!env.ValidatePfx(i.Pfx, pfxPassword).Equals(i.Thumbprint, StringComparison.OrdinalIgnoreCase)) throw new CliRefusal("PFX does not match the identity thumbprint.");
         }
-        if (!j.Done.Contains("pool") && !i.Account.StartsWith("IIS APPPOOL\\", StringComparison.OrdinalIgnoreCase)) poolPassword = Password(c, "Domain account password");
+        if (!j.Done.Contains("pool") && !i.Account.StartsWith("IIS APPPOOL\\", StringComparison.OrdinalIgnoreCase)) poolPassword = CliPrompts.Password(c, "Domain account password");
         c.WriteLine($"Install site/pool {i.Site}, HTTPS {i.Host}:{i.Port}, folder {i.Folder}, SQL {i.SqlServer}/{i.Database}, account {i.Account}");
         CliPrompts.Confirm(c, yes); env.Save(j);
         Step(j, "certificate", env, () => env.ImportPfx(i.Pfx, pfxPassword));
@@ -277,7 +317,9 @@ public static class ServerSetupRunner
             if (choice == "3")
             {
                 env.Write(Path.Combine(package, "sql", "app-login.sql"), sql);
-                throw new CliEnvironment("Give sql/app-login.sql to the DBA. Pool has not been started. Rerun install and choose 2 after the DBA executes it.");
+                c.WriteLine("ACTION NEEDED: Wrote sql/app-login.sql. Pool has not been started.");
+                SetupFlow.Show(c, SetupOutcome.ServerLoginDba);
+                return 2;
             }
             if (choice is not ("1" or "2")) throw new CliRefusal("Choose 1, 2 or 3.");
             Step(j, "login", env, () =>
@@ -303,10 +345,12 @@ public static class ServerSetupRunner
         {
             if (!j.Started.Contains("health")) { j.Started.Add("health"); env.Save(j); }
             if (!await Live(i, env)) throw new CliEnvironment("/health/live failed. Check HTTPS certificate trust, DNS and the server logs; normal TLS validation is required.");
-            c.WriteLine("/health/live OK; /health/ready HTTP " + await env.Http(Url(i) + "/health/ready") + ". 503 is expected until consumer registration in apply.");
+            c.WriteLine("/health/live OK; /health/ready HTTP " + await env.Http(Url(i) + "/health/ready") + ".");
             j.Done.Add("health"); env.Save(j);
         }
-        j.Complete = true; env.Save(j); c.WriteLine("DONE installed"); return 0;
+        j.Complete = true; env.Save(j); c.WriteLine("DONE installed");
+        SetupFlow.Show(c, SetupOutcome.ServerInstalled);
+        return 0;
     }
     private static T SqlAction<T>(ServerInstall i, Func<T> action)
     {
@@ -331,14 +375,14 @@ public static class ServerSetupRunner
         ServerSetupModel.ValidateIdentity(tenant, client, thumb, expiry);
         if (!Guid.Parse(client).Equals(Guid.Parse(j.Install.ClientId)) || !Guid.Parse(tenant).Equals(Guid.Parse(j.Install.TenantId))) throw new CliRefusal("New identity tenant/client id must match the installation journal.");
         if (j.PendingIdentityThumbprint is not null && !j.PendingIdentityThumbprint.Equals(thumb, StringComparison.OrdinalIgnoreCase)) throw new CliRefusal("A different renewal is pending. Finish it before starting another.");
-        c.Write("PFX password (hidden): "); var password = CliPrompts.Hidden(c);
+        var password = CliPrompts.Password(c, "PFX password");
         try
         {
             if (!env.ValidatePfx(pfx, password).Equals(thumb, StringComparison.OrdinalIgnoreCase)) throw new CliRefusal("PFX thumbprint does not match identity JSON.");
             var config = Path.Combine(j.Install.Folder, "appsettings.Production.json");
             var before = env.ReadBytes(config); var after = IdentityConfiguration.Replace(before, j.Install.Thumbprint, thumb);
             c.WriteLine("Renew client " + client + " on pool " + j.Install.Site + ": " + j.Install.Thumbprint + " -> " + thumb + ". Keep old certificate; recycle and verify health.");
-            CliPrompts.Confirm(c, yes);
+            ConfirmUnchanged(c, yes, SetupRoute.ServerRenew);
             if (!j.Install.Thumbprint.Equals(thumb, StringComparison.OrdinalIgnoreCase) && !j.PreviousIdentityThumbprints.Contains(j.Install.Thumbprint, StringComparer.OrdinalIgnoreCase)) j.PreviousIdentityThumbprints.Add(j.Install.Thumbprint);
             j.PendingIdentityThumbprint = thumb; env.Save(j);
             if (!env.CertificatePresent(thumb)) env.ImportPfx(pfx, password);
@@ -349,9 +393,11 @@ public static class ServerSetupRunner
             env.Iis("recycle", "apppool", j.Install.Site);
             if (!await Live(j.Install, env)) throw new CliEnvironment("Renewal /health/live failed. Old certificate retained; inspect configuration and journal before retrying.");
             var ready = await env.Http(Url(j.Install) + "/health/ready");
-            c.WriteLine("/health/live OK; /health/ready HTTP " + ready + ". Verify an extraction before removing the old Azure credential.");
-            if (ready != 200) throw new CliEnvironment("Readiness is not healthy. Keep the old Azure credential and certificate; investigate before remove-old.");
-            j.PendingIdentityThumbprint = null; env.Save(j); c.WriteLine("DONE identity renewed. Old certificate retained."); return 0;
+            c.WriteLine("/health/live OK; /health/ready HTTP " + ready + ".");
+            if (ready != 200) throw new CliEnvironment("Readiness is not healthy. Keep the old Azure credential and certificate while you investigate.");
+            j.PendingIdentityThumbprint = null; env.Save(j); c.WriteLine("DONE identity renewed. Old certificate retained.");
+            SetupFlow.Show(c, SetupOutcome.ServerRenewed);
+            return 0;
         }
         finally { password = ""; }
     }
@@ -359,18 +405,36 @@ public static class ServerSetupRunner
     {
         if (!j.Complete || j.Removing) throw new CliRefusal("Complete installation required before update.");
         var package = PackageFolder(env, c); _ = Settings(env, package);
-        c.WriteLine("Replace app files for " + j.Install.Site + "; retain production configuration and App_Data."); CliPrompts.Confirm(c, yes);
+        c.WriteLine("Replace app files for " + j.Install.Site + "; retain production configuration and App_Data."); ConfirmUnchanged(c, yes, SetupRoute.ServerUpdate);
         env.Iis("stop", "apppool", j.Install.Site);
         try { env.CopyApp(Path.Combine(package, "app"), j.Install.Folder, true); env.IsolateEnvironment(j.Install.Folder); }
         finally { env.Iis("start", "apppool", j.Install.Site); }
         if (!await Live(j.Install, env)) throw new CliEnvironment("Updated app health check failed. Check TLS trust/DNS and logs.");
-        c.WriteLine("DONE updated"); return 0;
+        c.WriteLine("DONE updated");
+        SetupFlow.Show(c, SetupOutcome.ServerUpdated);
+        return 0;
     }
-    private static int Remove(ServerJournal j, ServerEnvironment env, IProvisionConsole c, bool yes)
+    private static int Remove(ServerJournal j, ServerEnvironment env, IProvisionConsole c, bool yes, bool requireRemovalToken)
     {
-        c.WriteLine("Remove journal-owned steps: " + string.Join(", ", j.Started) + ". Keep database, imported certificate and secrets folder.");
+        c.WriteLine("Remove journal-owned steps: " + string.Join(", ", j.Started) +
+            (requireRemovalToken ? "." : ". Keep database, imported certificate and secrets folder."));
+        c.WriteLine("Install folder: " + j.Install.Folder);
         if (j.LoginCreated) c.WriteLine("If the app login owns the retained database, transfer that database to your Windows login before dropping the app login.");
-        CliPrompts.Confirm(c, yes);
+        if (requireRemovalToken)
+        {
+            c.WriteLine("Permanently deletes the journal-owned install folder and everything in it,");
+            c.WriteLine("plus the journal-owned IIS site, pool and HTTPS binding.");
+            c.WriteLine("Keeps the database and imported certificate.");
+            c.WriteLine("Secrets and logs outside the install folder are kept.");
+            if (j.KeyRuleAdded) c.WriteLine("Removes the certificate key-read permission added by setup.");
+            if (j.LoginCreated) c.WriteLine("Drops the app login created by setup.");
+            try
+            {
+                if (!string.Equals(CliPrompts.Ask(c, "Type REMOVE to continue"), "REMOVE", StringComparison.Ordinal)) throw new CliCancelled();
+            }
+            catch (CliCancelled) { SetupFlow.Unchanged(c, SetupRoute.ServerRemove); throw; }
+        }
+        ConfirmUnchanged(c, yes, SetupRoute.ServerRemove);
         j.Removing = true; env.Save(j); var i = j.Install;
         void RemoveStep(string name, Action action)
         {
@@ -413,7 +477,14 @@ public static class ServerSetupRunner
         var secretsCreated = env.Exists(secretsPath);
         var key = env.KeyRead(i.Thumbprint, i.Account); var acl = secretsCreated && env.SecretsAcl(secretsPath, i.Account);
         c.WriteLine("Private-key Read: " + key + "; secrets file: " + (secretsCreated ? "ACL " + (acl ? "OK" : "WRONG") : "not created yet (apply creates it)"));
+        var models = await ModelCheck.Run(i, env, c);
         if (live != 200) c.WriteLine("Check TLS trust/DNS and server logs. Normal TLS validation is required.");
-        return pool == "Started" && site == "Started" && live == 200 && ready == 200 && key && (!secretsCreated || acl) && expiry > DateTimeOffset.UtcNow ? 0 : 2;
+        if (pool != "Started" || site != "Started") c.WriteLine("The IIS site or application pool is not started.");
+        if (ready != 200) c.WriteLine("Check database, storage, Azure and webhook readiness in the service logs.");
+        if (!key || (secretsCreated && !acl)) c.WriteLine("Check the app pool's certificate key or webhook file permissions.");
+        if (expiry <= DateTimeOffset.UtcNow) c.WriteLine("The identity certificate is expired.");
+        if (pool != "Started" || site != "Started" || live != 200 || ready != 200 || !key || (secretsCreated && !acl) || expiry <= DateTimeOffset.UtcNow || !models) return 2;
+        SetupFlow.Show(c, secretsCreated ? SetupOutcome.ServerHealthyWithCustomer : SetupOutcome.ServerHealthy);
+        return 0;
     }
 }

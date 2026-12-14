@@ -1,6 +1,7 @@
 using System.Xml;
 using System.Xml.Linq;
 using System.Diagnostics;
+using System.Security.Principal;
 
 namespace ISTDocAi.Provisioning;
 
@@ -12,6 +13,10 @@ public sealed record IisApplication(string Name, string Folder, string Pool, str
 }
 public static class IisDiscovery
 {
+    public const string ServiceAssemblyFileName = "ISTDocAi.UI.Server.dll";
+    private const string AppCmdFailed = "IIS command failed. Check IIS configuration and permissions.";
+    internal const string StatusNeedsAdministrator = "status needs an administrator terminal: it lists IIS applications and reads protected files.";
+
     public static XDocument Xml(string text)
     {
         using var reader = XmlReader.Create(new StringReader(text), new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
@@ -27,7 +32,7 @@ public static class IisDiscovery
         {
             if (!directoryExists(folder)) return false;
             return kit ? fileExists(Path.Combine(folder, "Web.config")) && KitConfig(read(Path.Combine(folder, "Web.config")))
-                : fileExists(Path.Combine(folder, "DocAi.Api.dll"));
+                : fileExists(Path.Combine(folder, ServiceAssemblyFileName));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or XmlException or ArgumentException or System.Security.SecurityException) { return false; }
     }
@@ -90,21 +95,42 @@ public static class IisDiscovery
         var stderr = process.StandardError.ReadToEndAsync();
         if (!process.WaitForExit(30000)) { process.Kill(); throw new CliEnvironment("IIS command timed out. Check IIS and retry."); }
         Task.WaitAll(stdout, stderr);
-        if (process.ExitCode != 0) throw new CliEnvironment("IIS command failed. Check IIS configuration and permissions.");
+        if (process.ExitCode != 0) throw new CliEnvironment(AppCmdFailed);
         return stdout.Result;
     }
-    public static IisApplication Select(CliArguments args, bool kit, IProvisionConsole console)
+    internal static bool IsElevated()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        using var identity = WindowsIdentity.GetCurrent();
+        return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+    }
+    public static IisApplication Select(CliArguments args, bool kit, IProvisionConsole console) =>
+        Select(args, kit, console, Run, IsElevated);
+
+    public static IisApplication Select(CliArguments args, bool kit, IProvisionConsole console, Func<string[], string> run, Func<bool> elevated)
     {
         if (args.Get("path") is { } folder)
         {
             if (!Path.IsPathFullyQualified(folder)) throw new CliRefusal("Use an absolute application folder.");
-            if (!Candidate(folder, kit)) throw new CliRefusal("Wrong application folder. Select the installed application.");
+            if (!Candidate(folder, kit))
+            {
+                if (args.Command == "status" && !elevated()) throw new CliEnvironment(StatusNeedsAdministrator);
+                throw new CliRefusal("Wrong application folder. Select the installed application.");
+            }
             console.WriteLine("Path override: restart the app manually after changes.");
             return new("Path override", folder, "", Codes.Text(args.Get("pool-account"), "pool account", 256), null);
         }
-        var apps = Run("list", "app", "/xml"); var dirs = Run("list", "vdir", "/xml"); var pools = Run("list", "apppool", "/xml", "/config:*");
+        string List(params string[] arguments)
+        {
+            try { return run(arguments); }
+            catch (CliEnvironment error) when (error.Message == AppCmdFailed && args.Command == "status" && !elevated())
+            {
+                throw new CliEnvironment(StatusNeedsAdministrator);
+            }
+        }
+        var apps = List("list", "app", "/xml"); var dirs = List("list", "vdir", "/xml"); var pools = List("list", "apppool", "/xml", "/config:*");
         string sites;
-        try { sites = Run("list", "site", "/xml"); } catch (CliEnvironment) { sites = "<appcmd/>"; }
+        try { sites = run(["list", "site", "/xml"]); } catch (CliEnvironment) { sites = "<appcmd/>"; }
         var candidates = Parse(apps, dirs, pools, sites).Where(a => Candidate(a.Folder, kit)).ToArray();
         if (args.Get("site") is { } name) return RequireAccount(candidates.FirstOrDefault(a => a.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? throw new CliRefusal("Site is not a matching application. Check --site."));
         if (candidates.Length == 0) throw new CliRefusal("No matching applications. Check IIS or use --path with --pool-account.");

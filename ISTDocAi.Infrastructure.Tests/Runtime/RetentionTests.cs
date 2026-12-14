@@ -41,6 +41,16 @@ public sealed class RetentionOptionsTests
             Assert.Equal(stop.Token, command.CancellationToken);
         }
     }
+    [Test]
+    public void Keeping_old_results_runs_exactly_the_other_parts_of_S15()
+    {
+        static string Plain(string text) => System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ").Trim();
+        var full = Plain(new SqlStatementCatalog()["S15"]); var kept = SqlRetentionRepository.KeepOldResults;
+        var parts = kept.ReplaceLineEndings("\n").Split("\n\n");
+        Assert.Equal(2, parts.Length);
+        foreach (var part in parts) Assert.Contains(Plain(part), full);
+        foreach (var table in new[] { "JobResults", "JobSubmissions", "dbo.Jobs", "@cutoff" }) Assert.DoesNotContain(table, kept);
+    }
 }
 
 [Category("Sql")]
@@ -65,6 +75,31 @@ public sealed class RetentionSqlIntegrationTests
         (SELECT * FROM dbo.UsageLedger ORDER BY UsageId FOR JSON PATH, INCLUDE_NULL_VALUES) ledger
         FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
         """);
+    [Test, Category("Sql")]
+    public async Task Old_results_submissions_and_file_names_are_kept_by_default()
+    {
+        SqlTestGuard.Require();
+        var old = await Completed();
+        await db.Execute("""
+            UPDATE dbo.Jobs SET CreatedAtUtc=DATEADD(month,-40,SYSUTCDATETIME()),CompletedAtUtc=DATEADD(month,-40,SYSUTCDATETIME());
+            UPDATE dbo.JobResults SET CreatedAtUtc=DATEADD(month,-40,SYSUTCDATETIME());
+            UPDATE dbo.JobSubmissions SET CreatedAtUtc=DATEADD(month,-40,SYSUTCDATETIME());
+            UPDATE dbo.WebhookDeliveries SET Status='Delivered', DeliveredAtUtc=DATEADD(day,-91,SYSUTCDATETIME());
+            """);
+        const string kept = """
+            SELECT (SELECT * FROM dbo.Jobs ORDER BY JobId FOR JSON PATH, INCLUDE_NULL_VALUES) jobs,
+            (SELECT * FROM dbo.JobResults ORDER BY JobId FOR JSON PATH, INCLUDE_NULL_VALUES) results,
+            (SELECT * FROM dbo.JobSubmissions ORDER BY JobId FOR JSON PATH, INCLUDE_NULL_VALUES) submissions
+            FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
+            """;
+        var before = await db.Scalar<string>(kept); var audit = await AuditSnapshot();
+        await db.Store.RunAsync(default);
+        Assert.Equal(before, await db.Scalar<string>(kept));
+        Assert.Equal(audit, await AuditSnapshot());
+        Assert.Equal(1, await db.Scalar<int>("SELECT COUNT(*) FROM dbo.Jobs WHERE JobId=@old AND IsDeleted=0 AND FileName IS NOT NULL", new { old }));
+        Assert.Equal(1, await db.Scalar<int>("SELECT COUNT(*) FROM dbo.JobResults WHERE JobId=@old", new { old }));
+        Assert.Equal(0, await db.Scalar<int>("SELECT COUNT(*) FROM dbo.WebhookDeliveries"));
+    }
     [Test, Category("Sql")]
     public async Task Cutoffs_soft_delete_live_jobs_delivery_states_audit_records_and_idempotence()
     {
@@ -92,6 +127,7 @@ public sealed class RetentionSqlIntegrationTests
             """);
         var audit = await AuditSnapshot();
         var live = await db.Scalar<string>("SELECT * FROM dbo.Jobs WHERE Status IN ('Queued','Processing') ORDER BY JobSeq FOR JSON PATH, INCLUDE_NULL_VALUES");
+        db.Store.RetentionOptions.DeleteOldResults = true;
         await db.Store.RunAsync(default);
         Assert.Equal(0, await db.Scalar<int>("SELECT COUNT(*) FROM dbo.JobResults WHERE JobId=@old", new { old }));
         Assert.Equal(1, await db.Scalar<int>("SELECT COUNT(*) FROM dbo.JobResults WHERE JobId=@recent", new { recent }));
@@ -131,6 +167,7 @@ public sealed class RetentionSqlIntegrationTests
         await using var transaction = await blocker.BeginTransactionAsync();
         await blocker.ExecuteAsync("UPDATE dbo.JobSubmissions SET CreatedAtUtc=CreatedAtUtc WHERE ClientRequestId='old-1'", transaction: transaction);
         var store = new SqlDocAiStore(new SqlConnectionFactory(options), new SqlStatementCatalog(), options);
+        store.RetentionOptions.DeleteOldResults = true;
         var purge = store.RunAsync(default);
         try { await Task.Delay(TimeSpan.FromSeconds(2)); }
         finally { await transaction.RollbackAsync(); }

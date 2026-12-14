@@ -19,6 +19,27 @@ public sealed class ModelUpgradeMenuTests
         public void WriteLine(string text) { Output.Add(text); wrote?.Invoke(text); }
     }
     private static string[] Start => ["4", "2", "MANIFEST", "new", ModelReviewTests.Endpoint, "", "", "SQL01", "", "no", "REF", ""];
+
+    [Test]
+    public async Task Zero_padded_choice_starts_the_guided_upgrade()
+    {
+        var start = Start.Take(10).ToArray();
+        start[1] = "02";
+        var c = new Input(start.Concat(["", "0", "0"]));
+        OperatorArguments? draft = null;
+        var menu = new OperatorMenu(c)
+        {
+            PriceStatusReader = (_, _, _) => Task.FromResult(new AzurePriceStatus(new JsonObject())),
+            DraftRunner = (a, _) => { draft = a; return Task.FromResult(1); }
+        };
+        var calls = new List<string[]>();
+        await menu.Run(a => { calls.Add(a); return Task.FromResult(0); });
+
+        Assert.That(draft?.Action, Is.EqualTo("draft"));
+        Assert.That(draft?.Get("model-id"), Is.EqualTo("new"));
+        Assert.That(calls, Is.Empty);
+    }
+
     private static void Edit(string folder, string colour)
     {
         var path = Path.Combine(folder, "draft-mapping.json"); var draft = JsonNode.Parse(File.ReadAllText(path))!;

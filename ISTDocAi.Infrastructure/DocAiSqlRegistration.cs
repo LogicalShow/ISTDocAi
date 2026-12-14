@@ -39,7 +39,7 @@ public static class DocAiSqlRegistration
         services.TryAddScoped<IWebhookOutbox>(s => s.GetRequiredService<SqlWebhookOutboxRepository>());
         services.TryAddScoped<SqlModelCatalogRepository>(s => new SqlModelCatalogRepository(s.GetRequiredService<SqlExecution>()));
         services.TryAddScoped<IModelCatalog>(s => s.GetRequiredService<SqlModelCatalogRepository>());
-        services.TryAddScoped<SqlRetentionRepository>(s => new SqlRetentionRepository(s.GetRequiredService<SqlExecution>()));
+        services.TryAddScoped<SqlRetentionRepository>(s => new SqlRetentionRepository(s.GetRequiredService<SqlExecution>(), s.GetRequiredService<IOptions<RetentionOptions>>()));
         services.TryAddScoped<IRetention>(s => s.GetRequiredService<SqlRetentionRepository>());
         services.TryAddScoped<SqlConsumerSourceRepository>(s => new SqlConsumerSourceRepository(s.GetRequiredService<SqlExecution>()));
         services.TryAddScoped<IConsumerSource>(s => s.GetRequiredService<SqlConsumerSourceRepository>());

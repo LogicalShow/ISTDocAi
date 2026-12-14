@@ -164,6 +164,16 @@ public sealed class RetentionTests
         else Assert.ThrowsAny<Exception>(() => { _ = provider.GetRequiredService<IOptions<RetentionOptions>>().Value; });
         Assert.True(new RetentionOptions().Enabled); Assert.Equal(TimeSpan.FromHours(2), new RetentionOptions().RunAtUtc);
     }
+
+    [TestCase(null, false)] [TestCase("false", false)] [TestCase("true", true)]
+    public void Old_results_are_deleted_only_when_the_setting_asks_for_it(string? setting, bool deleted)
+    {
+        var services = new ServiceCollection(); services.AddLogging();
+        services.AddDocAiWorker(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Retention:Enabled"] = "true", ["Retention:DeleteOldResults"] = setting }).Build());
+        using var provider = services.BuildServiceProvider();
+        Assert.Equal(deleted, provider.GetRequiredService<IOptions<RetentionOptions>>().Value.DeleteOldResults);
+        Assert.True(provider.GetRequiredService<IOptions<RetentionOptions>>().Value.Enabled);
+    }
 }
 
 

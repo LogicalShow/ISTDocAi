@@ -361,6 +361,7 @@ public sealed class SqlIntegrationTests
             SELECT JobId,RunNo,'1.0','{}',0,DATEADD(month,-14,SYSUTCDATETIME()) FROM dbo.Jobs;
             UPDATE dbo.WebhookDeliveries SET Status='Superseded',CreatedAtUtc=DATEADD(day,-91,SYSUTCDATETIME());
             """);
+        Store.RetentionOptions.DeleteOldResults = true;
         await Store.RunAsync(default);
         PortAssert.Equal(1, await db.Scalar<int>("SELECT COUNT(*) FROM dbo.Jobs WHERE IsDeleted=1 AND FileName IS NULL"));
         PortAssert.Equal(0, await db.Scalar<int>("SELECT COUNT(*) FROM dbo.JobResults"));

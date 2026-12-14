@@ -20,7 +20,7 @@ DevSetup موجود جوه repo الـ ISTDocAi نفسه (`tools/`)، وهتشغ
    - لو ظهر `MSSQL$SQLEXPRESS` يبقى تكتب `.\SQLEXPRESS`، وكده مع أي اسم تاني.
 3. **اعمل clone للاتنين في أي مكان على جهازك:**
    - repo ISTDocAi، والرابط هتاخده من Anter.
-   - الكيت على branch اسمه `integration/docai-front`.
+   - الكيت على branch اسمه `Development`.
 4. **اقفل الكيت** لو مفتوح في Visual Studio.
 
 ## التجهيز
@@ -28,7 +28,7 @@ DevSetup موجود جوه repo الـ ISTDocAi نفسه (`tools/`)، وهتشغ
    - **من Visual Studio:** افتح Visual Studio **كـ Administrator** (كليك يمين ← Run as administrator)، وافتح `ISTDocAi.sln`، واعمل `ISTDocAi.DevSetup` هو الـ Startup Project، ودوس **Ctrl+F5**.
    - **أو من Terminal مفتوح كـ Administrator** في فولدر الـ repo: `dotnet run --project tools/src/ISTDocAi.DevSetup`
 
-   لازم صلاحية المسؤول، لأنه بيسطّب الشهادة وبيضبط HTTPS. لو Visual Studio مش مفتوح كـ Administrator، هيطلب يعيد تشغيل نفسه.
+   من غير أوامر هتظهر قائمة بالأرقام. اختار `1` عشان تجهّز الجهاز. ينفع تشغّله تاني. لو شغّلت الـ exe دبل كليك، ويندوز هيطلب صلاحية المسؤول عشان الأداة بتسطّب الشهادة وتضبط HTTPS. تقدر تستخدم أوامر السطر بدل القائمة، مثلاً `dotnet run --project tools/src/ISTDocAi.DevSetup -- --istdocai FOLDER --kit FOLDER`.
 2. جاوب على الأسئلة:
 
    | السؤال | تكتب إيه |
@@ -38,30 +38,33 @@ DevSetup موجود جوه repo الـ ISTDocAi نفسه (`tools/`)، وهتشغ
    | `Continue?` | `yes` |
    | `SQL Server [...]` | اسم الـ SQL Server بتاعك. **ما تدوسش Enter على القيمة الافتراضية**، دي اسم السيرفر عند Anter |
    | `PFX path` | مسار `docai-dev.pfx` |
-   | `PFX password` | كلمة السر. مش هتظهر وإنت بتكتبها، ودي حاجة طبيعية |
+   | `PFX password` | كلمة السر. بتظهر وإنت بتكتبها، وأول ما تدوس Enter بتتحوّل لنجوم |
 
    تقدر تسحب الفولدر أو الملف من File Explorer وتسيبه جوه الشاشة السودا بدل ما تكتب المسار.
-3. **أول مرة هيقف ويقولك:**
-   `ACTION NEEDED: Start ISTDocAi once from Visual Studio (profile ISTDocAiLocal)...`
+3. **لو داتابيز ISTDocAi لسه مش جاهزة، هيقف ويقولك:**
+   `ACTION NEEDED: The ISTDocAi database does not exist yet or is not migrated.`
+   أو `The ISTDocAi database has no AI models yet.`
 
    ودي حاجة طبيعية، لأن الداتابيز بتاعة ISTDocAi لسه ما اتعملتش. اعمل كده:
    1. افتح `ISTDocAi.sln` في Visual Studio.
    2. اختار profile **ISTDocAiLocal**، ودوس **F5**.
-   3. استنى دقيقة لحد ما يقوم. هو بيعمل الداتابيز لوحده.
+   3. استنى دقيقة لحد ما يقوم. هو بيعمل الداتابيز وبيسجّل موديلات الـ AI لوحده.
    4. اقفله.
-   5. افتح DevSetup (Ctrl+F5) تاني وجاوب نفس الأسئلة. المرة دي مش هيسألك عن الـ PFX تاني.
+   5. ارجع لقائمة DevSetup واختار `1` تاني. لو كملت في نفس الجلسة، مساري الفولدرات اللي الأداة قبلتهم هيبقوا الاختيار الافتراضي. المرة دي مش هيسألك عن الـ PFX لو الشهادة اتجهّزت.
 4. **في الآخر لازم تشوف:**
    ```
    DONE development seed (opening pages added)
    DONE kit credentials
    OK Company database ... is FWD-UNF
-   Restart ISTDocAi and the kit, then test Extract with AI
+
+   SETUP COMPLETE
+     This computer is ready.
    ```
-   دوس **Enter** عشان تقفل.
+   لو شغّلت من القائمة، دوس **Enter** عشان ترجع للقائمة، واختار `0` للخروج.
 
 ## التجربة
 1. شغّل ISTDocAi بـ F5 على profile **ISTDocAiLocal**.
-2. افتح الكيت من الـ branch `integration/docai-front`، وشغّله بـ F5.
+2. افتح الكيت من الـ branch `Development`، وشغّله بـ F5.
 3. فك `ISTDocAi-TestDocs.zip`، وجرّب **Extract with AI** على B/L أو Manifest منهم.
 
 ## لو حصلت مشكلة
@@ -70,6 +73,23 @@ DevSetup موجود جوه repo الـ ISTDocAi نفسه (`tools/`)، وهتشغ
 - **`PFX password is wrong`:** اتأكد من كلمة السر واكتبها تاني.
 - **`Cannot connect to SQL Server`:** اتأكد من اسم الـ SQL Server وإنه شغال. لو كتبت `localhost` جرّب **`.`** بدلها (أو `.\اسم_الـinstance`).
 - **ما تستخدمش `--rotate`** إلا لو Anter قالك.
+- لو شغّلت DevSetup تاني بعد ترقية الموديلات، الموديلات الجديدة بتفضل شغّالة.
+
+## بعد كل اختيار تعمل إيه
+الأداة بتكتب `NEXT STEP` في الآخر، أو `SETUP COMPLETE` لو خلصت.
+
+| النتيجة | اللي بعده |
+|---|---|
+| `1` وقف لأن الداتابيز مش موجودة | شغّل ISTDocAi مرة بـ profile ISTDocAiLocal، استنى دقيقة، اقفله، وبعدها `1` تاني |
+| `1` أو `3` خلص | شغّل ISTDocAi والكيت وجرّب Extract with AI |
+| `2` خلص | `1` لما الـ PFX يوصلك. الاستخراج مش هيشتغل قبلها |
+
+## اختيارات تانية في القائمة
+
+- `2` بيعمل التجهيز من غير شهادة Azure (`--skip-azure`). هيعرض إن خطوة Azure لسه محتاجة تتعمل.
+- `3` هو `--rotate`. استخدمه لما الأداة تقول إن بيانات الاتصال المحفوظة مش متطابقة. بعد شرح العملية، لازم تكتب `REPLACE` قبل ما تبدأ. الأداة بتطلع API key وwebhook secret جداد، وبتحفظهم في الكيت، وبتحفظ الـ webhook مشفّر في الخدمة، وبتسجّل بصمة المفتاح واسم السر الجديد في داتابيز التطوير. النسخ الاحتياطية للملفات بتفضل محفوظة بخصوصية.
+- `4` بيصدّر سكربتات SQL لفولدر تختاره (`--export-sql FOLDER`)، و`9` بيعرض كل أوامر السطر (`--help`).
+
 # نشر الأدوات من نفس الـ solution
 
 افتح `ISTDocAi.sln`، وخلي `ISTDocAi.Tools` هو Startup Project ودوس F5 أو Ctrl+F5. دي قائمة نشر بس؛ اختار الأداة أو All four. الناتج في `tools/publish/<Name>` وبيستبدل النسخة القديمة، فلازم تقفل الـ exe القديم الأول. لازم نسخة الريبو والـ .NET SDK يكونوا موجودين. All four بيكمل لو أداة فشلت وبيطبع ملخص. بعد النشر تقدر تفتح الفولدر أو تشغل الأداة.

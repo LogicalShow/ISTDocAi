@@ -91,6 +91,7 @@ public sealed partial class OperatorSqlTests
         Assert.That((long)rows[0].chargeId, Is.LessThan((long)rows[1].chargeId));
         Assert.That((DateTime)rows[0].recordedAtUtc, Is.EqualTo(p.FromUtc));
         Assert.That(rows.All(r => (string)r.resolvedDocumentTypeCode == "BL" && (string)r.runReason == "New"), Is.True);
+        Assert.That(rows.All(r => ((IDictionary<string, object>)r).ContainsKey("fileName")), Is.True);
         var report = JsonNode.Parse(await db.Scalar<string>(RangeSql.Generate("FWD-UNF", p)))!;
         var hours = (JsonArray)report["usageByHour"]!;
         Assert.That(hours.Count, Is.EqualTo(2));
@@ -98,6 +99,26 @@ public sealed partial class OperatorSqlTests
         Assert.That(hours[0]!["runs"]!.GetValue<long>(), Is.EqualTo(2));
         Assert.That(hours[0]!["pages"]!.GetValue<long>(), Is.EqualTo(6));
         Assert.That(hours[1]!["pages"]!.GetValue<long>(), Is.EqualTo(1));
+    }
+    [Test]
+    public async Task Date_reports_show_the_stored_file_name_once_per_charge()
+    {
+        await using var db = new ProvisioningDatabase(); var p = ReportRangeTests.Period(); await RangeSeed(db, p);
+        const string arabic = "\u0628\u0648\u0644\u064a\u0635\u0629 12.pdf";
+        await using var connection = new SqlConnection(db.ConnectionString);
+        var charges = (await connection.QueryAsync(RangeSql.Generate("FWD-UNF", p, true))).ToArray();
+        foreach (var (index, name) in new[] { (0, arabic), (1, "document"), (2, (string?)null) })
+            await connection.ExecuteAsync("UPDATE dbo.Jobs SET FileName=@name WHERE JobId=@id", new { name, id = (Guid)charges[index].jobId });
+        // A soft-deleted job still counts: its charge stays in the report.
+        await connection.ExecuteAsync("UPDATE dbo.Jobs SET IsDeleted=1 WHERE JobId=@id", new { id = (Guid)charges[2].jobId });
+        var expected = new[] { arabic, "Not recorded", "Not recorded" };
+        var rows = (await connection.QueryAsync(RangeSql.Generate("FWD-UNF", p, true))).Select(r => RangeReports.DocumentRow(new Dictionary<string, object?>((IDictionary<string, object?>)r))).ToArray();
+        Assert.That(rows.Select(r => r["fileName"]!.ToString()), Is.EqualTo(expected));
+        var report = RangeReports.Statement(JsonNode.Parse(await db.Scalar<string>(RangeSql.Generate("FWD-UNF", p)))!, p);
+        var documents = report["documents"]!.AsArray();
+        Assert.That(documents.Select(d => d!["fileName"]!.ToString()), Is.EqualTo(expected));
+        Assert.That(documents.Sum(d => d!["pages"]!.GetValue<long>()), Is.EqualTo(report["chargedPages"]!.GetValue<long>()));
+        Assert.That(documents.Count, Is.EqualTo(report["chargedRuns"]!.GetValue<long>()));
     }
     [Test]
     public async Task Date_statement_no_prior_events_has_zero_opening_and_empty_usage()
@@ -109,6 +130,7 @@ public sealed partial class OperatorSqlTests
         Assert.That(report["closingBalance"]!.GetValue<long>(), Is.EqualTo(100));
         Assert.That((JsonArray)report["dailyUsage"]!, Is.Empty);
         Assert.That((JsonArray)report["usageByHour"]!, Is.Empty);
+        Assert.That((JsonArray)report["documents"]!, Is.Empty);
     }
     [TestCase(false)][TestCase(true)]
     public async Task Date_reports_unknown_consumer_refuses_50018(bool documents)

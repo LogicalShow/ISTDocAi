@@ -55,13 +55,19 @@ public sealed class AzureTests
             if (position < current.Length) return new(current[position++], ConsoleKey.A, false, false, false);
             current = null; position = 0; return new('\r', ConsoleKey.Enter, false, false, false);
         }
+        public List<string> Lines { get; } = [];
         public void Write(string text) { }
-        public void WriteLine(string text) { }
+        public void WriteLine(string text) => Lines.Add(text);
     }
     private static HttpResponseMessage Reply(JsonNode? body = null, HttpStatusCode code = HttpStatusCode.OK) => new(code) { Content = new StringContent(body?.ToJsonString() ?? "") };
     private static JsonObject App(JsonArray keys) => new() { ["id"] = ObjectId, ["appId"] = Client, ["displayName"] = "docai-dev-onprem", ["keyCredentials"] = keys };
     private static JsonObject Key(char thumb) => new() { ["keyId"] = Guid.NewGuid().ToString(), ["key"] = "cHVibGlj", ["customKeyIdentifier"] = Convert.ToBase64String(Convert.FromHexString(new string(thumb, 40))), ["type"] = "AsymmetricX509Cert", ["usage"] = "Verify" };
-    private static AzureArguments Args(string action, bool yes = true) => new(action, new() { ["client-id"] = Client, ["output"] = @"C:\fake", ["yes"] = yes ? "true" : "" });
+    private static AzureArguments Args(string action, bool yes = true)
+    {
+        var args = new AzureArguments(action, new() { ["client-id"] = Client, ["output"] = @"C:\fake" });
+        if (yes) args.Values["yes"] = "true";
+        return args;
+    }
 
     [Test]
     public void Certificate_and_sidecar_match_existing_contract_without_store_import()
@@ -80,10 +86,24 @@ public sealed class AzureTests
         ServerSetupModel.ValidateIdentity(json["tenantId"]!.GetValue<string>(), json["clientId"]!.GetValue<string>(), json["thumbprint"]!.GetValue<string>(), DateTimeOffset.Parse(json["notAfter"]!.GetValue<string>()));
         Assert.That(json.Select(p => p.Key), Is.EquivalentTo(new[] { "tenantId", "clientId", "thumbprint", "notAfter", "servicePrincipalObjectId" }));
     }
+    [TestCase(1)]
+    [TestCase(24)]
+    public void Certificate_uses_the_chosen_lifetime(int months)
+    {
+        using var cert = AzureIdentity.Certificate("docai-dev-onprem", months);
+        Assert.That(cert.NotAfter, Is.InRange(DateTime.Now.AddMonths(months).AddMinutes(-1), DateTime.Now.AddMonths(months).AddMinutes(1)));
+        Assert.That(AzureArguments.Parse(["azure", "identity", "create", "--months", months.ToString()]).Get("months"), Is.EqualTo(months.ToString()));
+    }
     [TestCase("azure identity renew")]
     [TestCase("azure identity remove-old --client-id 11111111-1111-1111-1111-111111111111")]
     [TestCase("azure identity create --env staging")]
     [TestCase("azure identity create --password secret")]
+    [TestCase("azure identity create --months 0")]
+    [TestCase("azure identity create --months 25")]
+    [TestCase("azure identity create --months 1.5")]
+    [TestCase("azure identity create --months -3")]
+    [TestCase("azure identity remove-old --client-id 11111111-1111-1111-1111-111111111111 --thumbprint AA --months 6")]
+    [TestCase("azure infra --months 6")]
     [TestCase("azure infra --yes --yes")]
     [TestCase("azure create")]
     public void Invalid_commands_are_rejected_before_authentication(string command) => Assert.Throws<CliRefusal>(() => AzureArguments.Parse(command.Split(' ')));
@@ -122,10 +142,12 @@ public sealed class AzureTests
             return Reply(r.RequestUri!.AbsolutePath.Contains("servicePrincipals", StringComparison.Ordinal) ? new JsonObject { ["value"] = new JsonArray(new JsonObject { ["id"] = ObjectId }) } : app);
         });
         using var http = new HttpClient(handler); var files = new Files(); var console = new ServerSetupTests.Input { Secret = "hidden-secret" };
-        await AzureCli.Execute(Args("renew"), console, new AzureRest(http, new Tokens()), files, Client);
+        var args = Args("renew"); args.Values["months"] = "6";
+        await AzureCli.Execute(args, console, new AzureRest(http, new Tokens()), files, Client);
         Assert.Multiple(() =>
         {
             Assert.That(patch!["keyCredentials"]!.AsArray(), Has.Count.EqualTo(3));
+            Assert.That(DateTimeOffset.Parse(patch["keyCredentials"]![2]!["endDateTime"]!.GetValue<string>()), Is.EqualTo(DateTimeOffset.UtcNow.AddMonths(6)).Within(TimeSpan.FromMinutes(2)));
             Assert.That(JsonNode.DeepEquals(patch["keyCredentials"]![0], old[0]), Is.True);
             Assert.That(JsonNode.DeepEquals(patch["keyCredentials"]![1], old[1]), Is.True);
             Assert.That(files.Identity!["thumbprint"]!.GetValue<string>(), Is.EqualTo(files.PfxThumb));
@@ -145,21 +167,32 @@ public sealed class AzureTests
         Assert.That(cert.HasPrivateKey, Is.False);
         Assert.That(files.Identity!["servicePrincipalObjectId"]!.GetValue<string>(), Is.EqualTo(ObjectId));
         Assert.That(console.Output, Does.Contain("Send the PFX to IT; send its password through a different channel."));
+        Assert.That(console.Output, Does.Contain("  Tool:   ISTDocAi.DevSetup.exe"), "The default environment is dev.");
+        Assert.That(string.Join('\n', console.Output.SkipWhile(line => line != "NEXT STEP")), Does.Not.Contain(Client).And.Not.Contain(console.Secret));
+
+        var production = Args("create"); production.Values.Remove("client-id"); production.Values["env"] = "prod";
+        var second = new ServerSetupTests.Input { Secret = "hidden-secret" };
+        await AzureCli.Execute(production, second, new AzureRest(http, new Tokens()), new Files(), Client);
+        Assert.That(second.Output, Does.Contain("  Choose: 1) Build the install package (the folder you copy to the server)  (command: package)"));
     }
     [Test]
     public void Empty_password_refuses_before_any_remote_mutation()
     {
         using var handler = new Handler((_, _) => Reply(App(new JsonArray(Key('A')))));
         using var http = new HttpClient(handler); var files = new Files();
-        Assert.ThrowsAsync<CliRefusal>(async () => await AzureCli.Execute(Args("renew"), new ServerSetupTests.Input(), new AzureRest(http, new Tokens()), files, Client));
+        var console = new PasswordInput("", "chosen", "chosen");
+        Assert.ThrowsAsync<CliCancelled>(async () => await AzureCli.Execute(Args("renew", false), console, new AzureRest(http, new Tokens()), files, Client));
+        Assert.That(console.Lines, Has.Member("The password cannot be empty."));
         Assert.That(handler.Calls.All(c => c.Method == "GET"), Is.True); Assert.That(files.PfxThumb, Is.Null);
     }
     [Test]
-    public void Mismatched_passwords_refuse_before_export_or_mutation()
+    public void Mismatched_passwords_are_asked_again_before_export_or_mutation()
     {
         using var handler = new Handler((_, _) => Reply(App(new JsonArray(Key('A')))));
         using var http = new HttpClient(handler); var files = new Files();
-        Assert.ThrowsAsync<CliRefusal>(async () => await AzureCli.Execute(Args("renew"), new PasswordInput("first", "second"), new AzureRest(http, new Tokens()), files, Client));
+        var console = new PasswordInput("first", "second", "chosen", "chosen");
+        Assert.ThrowsAsync<CliCancelled>(async () => await AzureCli.Execute(Args("renew", false), console, new AzureRest(http, new Tokens()), files, Client));
+        Assert.That(console.Lines.Count(line => line == "The passwords do not match. Type both again."), Is.EqualTo(1));
         Assert.That(handler.Calls.All(c => c.Method == "GET"), Is.True); Assert.That(files.PfxThumb, Is.Null);
     }
     [Test]

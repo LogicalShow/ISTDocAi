@@ -55,6 +55,14 @@ public sealed class ServerSetupTests
         public static ServerSettings Settings => new(Guid.Empty.ToString(), Guid.Empty.ToString(), new string('A', 40), DateTimeOffset.UtcNow.AddYears(1), "https://blob.example/", "https://di.example/", "1", DateTimeOffset.UtcNow);
         public override bool Exists(string path) => Files.ContainsKey(path);
         public bool DenyRead, FailLogin, FailSql;
+        public int AzureCode;
+        public string[]? AzureCall;
+        public ServerInstall? AzureInstall;
+        public override Task<int> AzureIdentity(string[] args, ServerInstall? installed, IProvisionConsole console)
+        {
+            (AzureCall, AzureInstall) = (args, installed);
+            return Task.FromResult(AzureCode);
+        }
         public override string Read(string path) => DenyRead ? throw new UnauthorizedAccessException() : Files[path];
         public override byte[] ReadBytes(string path) => System.Text.Encoding.UTF8.GetBytes(Read(path));
         public override void WriteBytes(string path, byte[] bytes) => Write(path, System.Text.Encoding.UTF8.GetString(bytes));
@@ -121,6 +129,11 @@ public sealed class ServerSetupTests
         public override bool LoginExists(ServerInstall i) => FailLogin ? throw KitDatabaseTests.Refusal(53) : Login;
         public override void Sql(string connection, string sql) { Calls.Add("sql"); if (FailSql) throw KitDatabaseTests.Refusal(18456); Login = true; }
         public override Task<int> Http(string url) => Task.FromResult(HttpCode);
+        public List<ActiveModel>? Models = [new("bl-v4", "BL", false), new("manifest-v4", "MANIFEST", false), new("IST-Classifier-v8", "AUTO", true)];
+        public readonly Dictionary<string, int> AzureStatus = [];
+        public override IReadOnlyList<ActiveModel> ActiveModels(ServerInstall i) => Models ?? throw KitDatabaseTests.Refusal(4060);
+        public override Task<int> ModelOnAzure(ServerInstall i, string endpoint, ActiveModel model)
+        { Assert.That(endpoint, Is.EqualTo("https://di.example/")); return Task.FromResult(AzureStatus.GetValueOrDefault(model.Id, 200)); }
         public override Task Delay() => Task.CompletedTask;
     }
     private static Input InstallInput(string sql = "1") => new("", "", "docai.example", "", "", @"C:\install", "", "sql.example", "", "no", @"C:\identity.pfx", sql);
@@ -440,6 +453,41 @@ public sealed class ServerSetupTests
         Assert.That(env.Calls, Does.Contain("remove-key-read").And.Contain(@"delete-folder:C:\install").And.Contain("delete-journal"));
         Assert.That(env.Calls, Has.None.Contains("delete-folder:C:\\fake-state"));
     }
+    [TestCase("REMOVE NOW")]
+    [TestCase("remove")]
+    public async Task Menu_removal_with_wrong_token_leaves_the_journal_and_service_untouched(string token)
+    {
+        var env = new Fake(); await Install(env); env.Calls.Clear(); env.Saved.Clear();
+        var c = new Input(token);
+        Assert.That(await ServerSetupRunner.Execute(["remove"], env, c, requireRemovalToken: true), Is.EqualTo(3));
+        Assert.That(env.Calls.Concat(env.Saved.SelectMany(x => x)), Is.Empty);
+        var warning = string.Join('\n', c.Output);
+        Assert.That(warning, Does.Contain(@"Install folder: C:\install").And.Contain("everything in it"));
+        Assert.That(warning, Does.Contain("IIS site, pool and HTTPS binding").And.Contain("Secrets and logs outside"));
+        Assert.That(warning, Does.Contain("Type REMOVE to continue").And.Not.Contain("Continue? yes/no"));
+    }
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Remove_shows_the_install_folder_and_does_not_skip_the_existing_confirmation(bool fromMenu)
+    {
+        var env = new Fake(); await Install(env); env.Calls.Clear(); env.Saved.Clear();
+        var c = fromMenu ? new Input("REMOVE", "no") : new Input("no");
+        Assert.That(await ServerSetupRunner.Execute(["remove"], env, c, requireRemovalToken: fromMenu), Is.EqualTo(3));
+        Assert.That(env.Calls, Is.Empty);
+        Assert.That(env.Saved, Is.Empty);
+        var warning = string.Join('\n', c.Output);
+        Assert.That(warning, Does.Contain(@"Install folder: C:\install").And.Contain("Continue? yes/no"));
+        Assert.That(warning.Contains("Type REMOVE to continue", StringComparison.Ordinal), Is.EqualTo(fromMenu));
+    }
+    [Test]
+    public async Task Menu_removal_leaves_missing_journal_diagnostics_to_the_runner()
+    {
+        var env = new Fake();
+        var c = new Input();
+        Assert.That(await ServerSetupRunner.Execute(["remove"], env, c, requireRemovalToken: true), Is.EqualTo(1));
+        Assert.That(c.Output, Is.EqualTo(new[] { "Not installed by this tool." }));
+        Assert.That(env.Calls, Is.Empty);
+    }
     [Test]
     public async Task Update_preserves_production_configuration()
     {
@@ -498,8 +546,13 @@ public sealed class ServerSetupTests
     public async Task Update_and_remove_require_ownership()
     {
         var env = new Fake();
-        Assert.That(await ServerSetupRunner.Execute(["update", "--yes"], env, new Input()), Is.EqualTo(1));
-        Assert.That(await ServerSetupRunner.Execute(["remove", "--yes"], env, new Input()), Is.EqualTo(1)); Assert.That(env.Calls, Is.Empty);
+        foreach (var command in new[] { "update", "identity-renew", "check", "remove" })
+        {
+            var c = new Input();
+            Assert.That(await ServerSetupRunner.Execute([command, "--yes"], env, c), Is.EqualTo(1));
+            Assert.That(NextStep(c), command == "remove" ? Is.Empty : Does.Contain("Choose: 2) Install"));
+        }
+        Assert.That(env.Calls, Is.Empty);
     }
     [TestCase(365, 200, true, 0)][TestCase(10, 503, true, 2)][TestCase(-1, 200, true, 2)][TestCase(365, 200, false, 2)]
     public async Task Check_is_readonly_and_reports_health_expiry_and_acl(int days, int http, bool acl, int code)
@@ -510,5 +563,215 @@ public sealed class ServerSetupTests
         var c = new Input(); Assert.That(await ServerSetupRunner.Execute(["check", "--yes"], env, c), Is.EqualTo(code));
         Assert.That(env.Calls, Is.Empty); Assert.That(env.Saved, Is.Empty);
         if (days < 30) Assert.That(string.Join('\n', c.Output), Does.Contain("fewer than 30 days"));
+        Assert.That(NextStep(c), Does.StartWith(code == 0 ? "SETUP COMPLETE" : "NEXT STEP\n  After fixing the problem above, run again: 4) Health check"));
+    }
+
+    [TestCase(200, 0, "found on Azure")]
+    [TestCase(404, 2, "MISSING on Azure")]
+    [TestCase(401, 0, "not checked: the service identity could not sign in to Azure")]
+    [TestCase(403, 0, "not checked: the service identity needs the Cognitive Services User role")]
+    [TestCase(0, 0, "not checked: Azure did not answer")]
+    [TestCase(503, 0, "not checked: Azure answered HTTP 503")]
+    public async Task Check_reports_every_active_model_and_fails_only_for_a_missing_one(int status, int code, string expected)
+    {
+        var env = new Fake { ReadKey = true }; await Install(env); env.AzureStatus["manifest-v4"] = status;
+        var c = new Input(); Assert.That(await ServerSetupRunner.Execute(["check"], env, c), Is.EqualTo(code));
+        Assert.That(c.Output, Has.Member("  bl-v4 (BL): found on Azure").And.Member("  manifest-v4 (MANIFEST): " + expected).And.Member("  IST-Classifier-v8 (AUTO): found on Azure"));
+        Assert.That(c.Output.Any(line => line.StartsWith("Copy each missing model")), Is.EqualTo(status == 404));
+        Assert.That(c.Output.All(line => line.Length <= 100 && line.All(char.IsAscii)), Is.True);
+        if (code != 0) Assert.That(NextStep(c), Does.StartWith("NEXT STEP\n  After fixing the problem above, run again: 4) Health check"));
+    }
+
+    [Test]
+    public async Task Check_never_claims_models_it_could_not_verify()
+    {
+        var env = new Fake { ReadKey = true }; await Install(env);
+        env.Models = null; var unreadable = new Input();
+        Assert.That(await ServerSetupRunner.Execute(["check"], env, unreadable), Is.Zero);
+        Assert.That(unreadable.Output, Has.Member("AI models: not checked: your Windows login cannot read the DocAi database."));
+
+        env.Models = []; var none = new Input();
+        Assert.That(await ServerSetupRunner.Execute(["check"], env, none), Is.EqualTo(2));
+        Assert.That(none.Output, Has.Member("No active AI model. Extraction cannot work."));
+
+        env.Models = [new("bl-v4", "BL", false)]; env.Files[@"C:\install\appsettings.Production.json"] = "{}"; var endpoint = new Input();
+        Assert.That(await ServerSetupRunner.Execute(["check"], env, endpoint), Is.Zero);
+        Assert.That(endpoint.Output, Has.Member("AI models: not checked: no valid Document Intelligence endpoint in appsettings.Production.json."));
+    }
+
+    private static string NextStep(Input c)
+    {
+        var titles = c.Output.Count(line => line is "NEXT STEP" or "SETUP COMPLETE");
+        Assert.That(titles, Is.LessThanOrEqualTo(1), string.Join('\n', c.Output));
+        return string.Join('\n', c.Output.SkipWhile(line => line is not ("NEXT STEP" or "SETUP COMPLETE")));
+    }
+
+    [Test]
+    public async Task Server_steps_lead_to_each_other_in_order()
+    {
+        var package = PackageInput();
+        Assert.That(await ServerSetupRunner.Execute(["package", "--yes"], PackageEnvironment(), package), Is.Zero);
+        Assert.That(NextStep(package), Does.Contain("Tool:   ISTDocAi.ServerSetup.exe inside the copied folder").And.Contain("Choose: 2) Install").And.Contain("6) Update"));
+
+        var env = new Fake { ReadKey = true }; var install = InstallInput("3");
+        Assert.That(await ServerSetupRunner.Execute(["install", "--yes"], env, install), Is.EqualTo(2));
+        Assert.That(NextStep(install), Does.Contain("app-login.sql").And.Contain("Choose: 2) Install").And.Not.Contain("Health check"));
+
+        var resumed = new Input("2");
+        Assert.That(await ServerSetupRunner.Execute(["install", "--yes"], env, resumed), Is.Zero, string.Join('\n', resumed.Output));
+        Assert.That(NextStep(resumed), Does.Contain("Choose: 4) Health check"));
+
+        var check = new Input();
+        Assert.That(await ServerSetupRunner.Execute(["check"], env, check), Is.Zero, string.Join('\n', check.Output));
+        Assert.That(NextStep(check), Does.Contain("Where:  the customer's kit server").And.Contain("Choose: 1) Create the AI tables in the company database"));
+
+        var update = new Input("");
+        Assert.That(await ServerSetupRunner.Execute(["update", "--yes"], env, update), Is.Zero);
+        Assert.That(NextStep(update), Does.Contain("Choose: 4) Health check"));
+
+        var kept = new Input("no");
+        Assert.That(await ServerSetupRunner.Execute(["remove"], env, kept), Is.EqualTo(3));
+        Assert.That(NextStep(kept), Does.Contain("Nothing was changed. When you are ready, run: 9) Remove the service"));
+
+        var removed = new Input();
+        Assert.That(await ServerSetupRunner.Execute(["remove", "--yes"], env, removed), Is.Zero);
+        Assert.That(NextStep(removed), Is.Empty);
+    }
+}
+
+[Category("Pure")]
+public sealed class KitAndServerMenuTests
+{
+    private const string Admin = "Administrator: no - choices marked * need it.\nClose this window, right-click the exe and choose Run as administrator.";
+    private const string ReturnPrompt = "Press Enter to return to the menu";
+    private const string ClosePrompt = "Press Enter to close";
+
+    private sealed class Input(params string[] lines) : IInteractiveProvisionConsole
+    {
+        private readonly Queue<string> input = new(lines);
+        public bool IsInputRedirected { get; init; }
+        public List<string> Output { get; } = [];
+        public int Reads { get; private set; }
+        public string? ReadLine() { Reads++; return input.Count == 0 ? null : input.Dequeue(); }
+        public ConsoleKeyInfo ReadKey() => throw new AssertionException("Unexpected key prompt.");
+        public void Write(string text) => Output.Add(text);
+        public void WriteLine(string text) => Output.Add(text);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task All_numbered_actions_and_every_documented_command_are_reachable(bool kit)
+    {
+        const string target = @"C:\menu-export";
+        (string Choice, string Command)[] routes = kit
+            ? [("1", "database"), ("02", "prepare"), ("3", "activate"), ("4", "status"), ("5", "pairing"), ("6", "cancel"), ("7", "--export-sql"), ("9", "--help")]
+            : [("1", "package"), ("2", "install"), ("3", "apply"), ("4", "check"), ("5", "status"), ("6", "update"), ("7", "identity-renew"), ("08", "--export-sql"), ("9", "remove"), ("c", "azure"), ("h", "--help")];
+        var lines = routes.SelectMany(route => route.Command == "--export-sql" ? new[] { route.Choice, target, "" } : new[] { route.Choice, "" });
+        var c = new Input([.. lines, "0"]);
+        var arguments = new List<string[]>();
+        Assert.That(await ConsoleLifetime.Run([], kit, c, () => true, (args, menu) =>
+        {
+            Assert.That(menu, Is.True);
+            arguments.Add(args);
+            return Task.FromResult(0);
+        }, () => true), Is.Zero);
+        var expected = routes.Select(route => route.Command == "--export-sql" ? new[] { route.Command, target } : route.Command == "azure" ? new[] { "azure", "identity" } : new[] { route.Command });
+        Assert.That(arguments, Is.EqualTo(expected));
+        var help = kit ? ProvisionHelp.Kit : ServerSetupRunner.Help;
+        var executable = kit ? "ISTDocAi.KitSetup.exe " : "ISTDocAi.ServerSetup.exe ";
+        var documented = help.Split('\n').Where(line => line.StartsWith(executable, StringComparison.Ordinal))
+            .SelectMany(line => line[executable.Length..].Split(' ')[0].Split('|'));
+        Assert.That(arguments.Select(args => args[0]).Where(command => command != "--help"), Is.EquivalentTo(documented));
+        Assert.That(c.Output.Count(line => line == ReturnPrompt), Is.EqualTo(routes.Length));
+        Assert.That(c.Output, Has.None.EqualTo(ClosePrompt));
+    }
+
+    [TestCase(true, "0")][TestCase(false, "000")][TestCase(true, null)][TestCase(false, null)]
+    public async Task Empty_interactive_arguments_show_menu_and_exit_without_close_pause(bool kit, string? choice)
+    {
+        var c = new Input(choice is null ? [] : [choice]);
+        Assert.That(await ConsoleLifetime.Run([], kit, c, () => true, (_, _) => throw new AssertionException("Unexpected action."),
+            () => throw new AssertionException("Menu must not check the close pause.")), Is.Zero);
+        var help = kit ? ProvisionHelp.Kit : ServerSetupRunner.Help;
+        var header = c.Output[1];
+        Assert.That(help, Does.StartWith(header));
+        Assert.That(c.Output[2], Does.StartWith("Steps in order"));
+        Assert.That(c.Output, Does.Contain("Administrator: yes").And.Contain("0) Exit"));
+        Assert.That(c.Reads, Is.EqualTo(1));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Empty_redirected_arguments_only_dispatch_help_without_reading_input(bool kit)
+    {
+        var c = new Input { IsInputRedirected = true };
+        Assert.That(await ConsoleLifetime.Run([], kit, c, () => throw new AssertionException("Unexpected elevation probe."), (args, menu) =>
+        {
+            Assert.That(menu, Is.False);
+            Assert.That(args, Is.EqualTo(new[] { "--help" }));
+            return kit ? ProvisionRunner.Run(args, true, c) : ServerSetupRunner.Execute(args, new ServerSetupTests.Fake(), c);
+        }, () => throw new AssertionException("Redirected help must not check the close pause.")), Is.Zero);
+        Assert.That(c.Output.Single(), Is.EqualTo(kit ? ProvisionHelp.Kit : ServerSetupRunner.Help));
+        Assert.That(c.Reads, Is.Zero);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Explicit_arguments_and_exit_code_pass_through_to_the_runner(bool kit)
+    {
+        var c = new Input("");
+        string[] arguments = kit ? ["activate", "--site", "KIT/", "--yes"] : ["update", "--yes"];
+        Assert.That(await ConsoleLifetime.Run(arguments, kit, c, () => throw new AssertionException("Unexpected elevation probe."), (args, menu) =>
+        {
+            Assert.That(menu, Is.False);
+            Assert.That(args, Is.SameAs(arguments));
+            return Task.FromResult(2);
+        }, () => true), Is.EqualTo(2));
+        Assert.That(c.Output, Is.EqualTo(new[] { ClosePrompt }));
+        Assert.That(c.Reads, Is.EqualTo(1));
+    }
+
+    [TestCase(true, "2")][TestCase(true, "3")][TestCase(true, "4")][TestCase(true, "5")][TestCase(true, "6")]
+    [TestCase(false, "2")][TestCase(false, "3")][TestCase(false, "4")][TestCase(false, "5")][TestCase(false, "6")][TestCase(false, "7")][TestCase(false, "9")]
+    public async Task Administrator_choices_are_blocked_before_prompts_or_command_dispatch(bool kit, string choice)
+    {
+        var c = new Input(choice, "0");
+        Assert.That(await ConsoleLifetime.Run([], kit, c, () => false, (_, _) => throw new AssertionException("Unexpected action."), () => true), Is.Zero);
+        Assert.That(c.Output.Count(line => line == Admin), Is.EqualTo(2));
+        Assert.That(c.Output.Count(line => line == "0) Exit"), Is.EqualTo(1), "The menu must not be printed again over the reason.");
+        Assert.That(c.Output, Has.None.EqualTo(ReturnPrompt));
+        Assert.That(c.Reads, Is.EqualTo(2));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Invalid_input_and_failed_commands_return_to_the_menu(bool kit)
+    {
+        var c = new Input("invalid", "1", "", "0");
+        Assert.That(await ConsoleLifetime.Run([], kit, c, () => false, (_, _) => Task.FromResult(2), () => true), Is.Zero);
+        Assert.That(c.Output, Does.Contain("Invalid choice. Try again.").And.Contain("Action ended with exit code 2.").And.Contain(ReturnPrompt));
+        Assert.That(c.Output.Count(line => line == "Choice: "), Is.EqualTo(3));
+        Assert.That(c.Output.Count(line => line == "0) Exit"), Is.EqualTo(2), "Only the action prints the menu again.");
+        Assert.That(c.Output, Has.None.EqualTo(ClosePrompt));
+    }
+
+    [Test]
+    public async Task Kit_manual_folder_is_displayed_reused_only_for_IIS_choices_and_clearable()
+    {
+        const string folder = @"C:\Kit";
+        const string account = @"IIS AppPool\Kit";
+        var c = new Input("C", folder, account, "", "2", "", "3", "", "4", "", "5", "", "6", "", "1", "", "c", "", "", "2", "", "0");
+        var arguments = new List<string[]>();
+        Assert.That(await ConsoleLifetime.Run([], true, c, () => true, (args, _) =>
+        {
+            arguments.Add(args);
+            return Task.FromResult(0);
+        }, () => false), Is.Zero);
+        var expected = new[] { "prepare", "activate", "status", "pairing", "cancel" }
+            .Select(command => new[] { command, "--path", folder, "--pool-account", account })
+            .Concat([["database", "--path", folder], ["prepare"]]);
+        Assert.That(arguments, Is.EqualTo(expected));
+        Assert.That(c.Output.Count(line => line.StartsWith("Kit folder: " + folder, StringComparison.Ordinal)), Is.EqualTo(7));
+        Assert.That(c.Output.Count(line => line == "Pool account: "), Is.EqualTo(1));
     }
 }

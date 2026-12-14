@@ -25,7 +25,12 @@ internal sealed class SqlExecution(ISqlConnectionFactory connections, SqlStateme
         return (await connection.QueryAsync<T>(Command(label, values, ct))).AsList();
     }
 
-    internal async Task<int> Execute(string label, object? values, CancellationToken ct)
+    internal Task<int> Execute(string label, object? values, CancellationToken ct) => Execute(Command(label, values, ct), ct);
+
+    internal Task<int> ExecuteRetention(string text, CancellationToken ct) =>
+        Execute(new CommandDefinition(text, commandTimeout: options.Value.RetentionTimeoutSeconds, cancellationToken: ct), ct);
+
+    private async Task<int> Execute(CommandDefinition command, CancellationToken ct)
     {
         await using var connection = await connections.OpenAsync(ct);
         connection.InfoMessage += (_, message) =>
@@ -33,7 +38,7 @@ internal sealed class SqlExecution(ISqlConnectionFactory connections, SqlStateme
             if (message.Errors.Cast<SqlError>().Any(e => e.Message == "page_quota.completed_without_billed_usage"))
                 logger?.LogError("{event}", "page_quota.completed_without_billed_usage");
         };
-        return await connection.ExecuteAsync(Command(label, values, ct));
+        return await connection.ExecuteAsync(command);
     }
 
     internal async Task<WriteOutcome> Write(string label, object values, bool scalar, CancellationToken ct)

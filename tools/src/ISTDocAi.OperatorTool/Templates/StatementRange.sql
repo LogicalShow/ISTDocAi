@@ -27,5 +27,10 @@ SELECT (SELECT N'$consumer' AS consumerCode,(SELECT Name FROM dbo.Consumers WHER
  ORDER BY g.RecordedAtUtc,g.GrantId FOR JSON PATH)) AS movements,
  JSON_QUERY((SELECT DATEADD(hour,DATEDIFF(hour,0,RecordedAtUtc),0) AS hourUtc,COUNT_BIG(*) AS runs,SUM(CONVERT(bigint,Pages)) AS pages
  FROM dbo.CustomerPageCharges WHERE ConsumerId=@consumerId AND RecordedAtUtc>=@fromUtc AND RecordedAtUtc<@toExclusiveUtc
- GROUP BY DATEADD(hour,DATEDIFF(hour,0,RecordedAtUtc),0) ORDER BY hourUtc FOR JSON PATH)) AS usageByHour
+ GROUP BY DATEADD(hour,DATEDIFF(hour,0,RecordedAtUtc),0) ORDER BY hourUtc FOR JSON PATH)) AS usageByHour,
+ JSON_QUERY((SELECT TOP (1000) d.RecordedAtUtc AS recordedAtUtc,j.FileName AS fileName,r.ResolvedDocumentTypeCode AS resolvedDocumentTypeCode,d.Pages AS pages
+ FROM dbo.CustomerPageCharges d JOIN dbo.JobRuns r ON r.JobId=d.JobId AND r.RunNo=d.RunNo AND r.ConsumerId=d.ConsumerId
+ LEFT JOIN dbo.Jobs j ON j.JobId=d.JobId AND j.ConsumerId=d.ConsumerId
+ WHERE d.ConsumerId=@consumerId AND d.RecordedAtUtc>=@fromUtc AND d.RecordedAtUtc<@toExclusiveUtc
+ ORDER BY d.RecordedAtUtc,d.ChargeId FOR JSON PATH)) AS documents
  FROM G CROSS JOIN C FOR JSON PATH,WITHOUT_ARRAY_WRAPPER) AS StatementJson;

@@ -233,7 +233,7 @@ public class ServerEnvironment
         using var cert = X509CertificateLoader.LoadPkcs12FromFile(path, password, X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.PersistKeySet);
         using var store = new X509Store(StoreName.My, StoreLocation.LocalMachine); store.Open(OpenFlags.ReadWrite); store.Add(cert);
     }
-    private static X509Certificate2 Certificate(string thumbprint)
+    protected static X509Certificate2 Certificate(string thumbprint)
     {
         using var store = new X509Store(StoreName.My, StoreLocation.LocalMachine); store.Open(OpenFlags.ReadOnly);
         return store.Certificates.Find(X509FindType.FindByThumbprint, thumbprint, false).Cast<X509Certificate2>().SingleOrDefault() ?? throw new CliEnvironment("Identity certificate missing.");
@@ -282,6 +282,18 @@ public class ServerEnvironment
         using var command = connection.CreateCommand(); command.CommandText = "SELECT COUNT(*) FROM sys.server_principals WHERE name=@name"; command.Parameters.AddWithValue("@name", i.Account);
         return Convert.ToInt32(command.ExecuteScalar()) != 0;
     }
+    public virtual IReadOnlyList<ActiveModel> ActiveModels(ServerInstall i)
+    {
+        using var connection = new SqlConnection(ServerSetupModel.Connection(i)); connection.Open();
+        using var command = connection.CreateCommand(); command.CommandText = "SELECT ModelId, DocumentTypeCode, Kind FROM dbo.ModelRegistry WHERE Status='Active' ORDER BY Kind DESC, DocumentTypeCode, ModelId";
+        using var reader = command.ExecuteReader(); var result = new List<ActiveModel>();
+        while (reader.Read()) result.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2) == "classify"));
+        return result;
+    }
+    // HTTP status of one model lookup; 0: no answer; 401: sign-in failed. Only ServerSetup carries the Azure sign-in library.
+    public virtual Task<int> ModelOnAzure(ServerInstall i, string endpoint, ActiveModel model) => Task.FromResult(0);
+    // "azure identity" without an action asks what to do. Only ServerSetup carries the Azure sign-in library.
+    public virtual Task<int> AzureIdentity(string[] args, ServerInstall? installed, IProvisionConsole console) => throw new CliRefusal("Azure commands are not available in this tool.");
     public virtual void Sql(string connectionString, string sql)
     {
         using var connection = new SqlConnection(connectionString); connection.Open();

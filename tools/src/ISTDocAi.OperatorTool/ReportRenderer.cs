@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using MigraDoc.DocumentObjectModel;
 using MigraDoc.DocumentObjectModel.Tables;
 using MigraDoc.Rendering;
+using PdfSharp.Drawing;
 using PdfSharp.Fonts;
 
 namespace ISTDocAi.ReportPdf;
@@ -84,8 +85,8 @@ public static class ReportRenderer
             Heading("Daily summary");
             Table(["Local date", "Documents", "Pages", "Amount"], priced.Daily.Select(d => new[] { d.Date, d.Documents.ToString(Invariant), d.Pages.ToString(Invariant), Money(d.Amount) }));
             Heading("Documents");
-            Table(["Time (" + priced.ZoneName + ")", "Document type", "Pages", "Amount"], priced.Lines.Take(1000).Select(d => new[] { d.Time, d.DocumentType, d.Pages.ToString(Invariant), Money(d.Amount) }));
-            if (priced.Documents > 1000) section.AddParagraph("Showing first 1000 documents; full list in the CSV export.");
+            Table(["Time (" + priced.ZoneName + ")", "File name", "Document type", "Pages", "Amount"], priced.Lines.Take(1000).Select(d => new[] { d.Time, d.FileName, d.DocumentType, d.Pages.ToString(Invariant), Money(d.Amount) }), [3.2, 7.4, 2.8, 1.8, 3.0]);
+            if (priced.Documents > 1000) section.AddParagraph(ISTDocAi.OperatorTool.RangeReports.MoreDocumentsNote);
             section.AddParagraph(ISTDocAi.OperatorTool.RangeReports.DocumentsNote);
             section.AddParagraph(ISTDocAi.OperatorTool.CustomerPriceReports.RoundingNote);
             var priceFooter = section.Footers.Primary.AddParagraph("Page "); priceFooter.AddPageField(); priceFooter.AddText(" of "); priceFooter.AddNumPagesField();
@@ -110,6 +111,9 @@ public static class ReportRenderer
             Table([egypt ? "Time (Egypt)" : "Time (Saudi Arabia)", "Type", "Pages", "Details"], Rows(report, "movements").Select(r => new[] { Local(r, "recordedAtUtc"), Text(r, "kind"), Num(r, "pages"), Text(r, "kind") == "Reversal" && Text(r, "originalRecordedAtUtc").Length > 0 ? "Reverses top-up of " + Local(r, "originalRecordedAtUtc")[..10] + " (+" + Num(r, "originalPages") + ")" : "" }));
             Heading("Daily usage");
             Table(["Local date", "Documents", "Pages"], Rows(report, "dailyUsage").Select(r => new[] { Text(r, "date"), Num(r, "runs"), Num(r, "pages") }));
+            Heading("Documents");
+            Table([egypt ? "Time (Egypt)" : "Time (Saudi Arabia)", "File name", "Document type", "Pages"], Rows(report, "documents").Select(r => new[] { Local(r, "recordedAtUtc"), Text(r, "fileName"), Text(r, "resolvedDocumentTypeCode"), Num(r, "pages") }), [3.2, 9.4, 3.2, 2.4]);
+            if (decimal.Parse(Num(report, "chargedRuns"), Invariant) > 1000) section.AddParagraph(ISTDocAi.OperatorTool.RangeReports.MoreDocumentsNote);
             section.AddParagraph(ISTDocAi.OperatorTool.RangeReports.BalanceNote);
             section.AddParagraph(ISTDocAi.OperatorTool.RangeReports.DocumentsNote);
             var rangeFooter = section.Footers.Primary.AddParagraph("Page "); rangeFooter.AddPageField(); rangeFooter.AddText(" of "); rangeFooter.AddNumPagesField();
@@ -179,13 +183,14 @@ public static class ReportRenderer
             var count = Num(value,"unpricedRows");
             if (count != "0" && count != "-") section.AddParagraph("Warning: " + count + " unpriced rows; unknown amounts excluded.");
         }
-        void Table(string[] headers, IEnumerable<string[]> values)
+        void Table(string[] headers, IEnumerable<string[]> values, double[]? widths = null)
         {
+            var names = Array.IndexOf(headers, "File name");
             var table = section.AddTable();
             table.Borders.Width = 0.3;
             table.Borders.Color = Colors.LightGray;
             table.Format.Font.Size = 8;
-            foreach (var _ in headers) table.AddColumn(Unit.FromCentimeter(18.2 / headers.Length));
+            for (int i=0;i<headers.Length;i++) table.AddColumn(Unit.FromCentimeter(widths?[i] ?? 18.2 / headers.Length));
             var header = table.AddRow(); header.HeadingFormat = true; header.Shading.Color = Colors.LightGray; header.Format.Font.Bold = true;
             for (int i=0;i<headers.Length;i++) header.Cells[i].AddParagraph(headers[i]);
             bool any = false;
@@ -193,10 +198,27 @@ public static class ReportRenderer
             {
                 any = true;
                 var row = table.AddRow();
-                for (int i=0;i<headers.Length;i++) row.Cells[i].AddParagraph(Wrap(Clean(valuesRow[i])));
+                for (int i=0;i<headers.Length;i++)
+                    if (i == names) FileName(row.Cells[i].AddParagraph(), valuesRow[i], Unit.FromCentimeter(widths![i] - 0.3).Point);
+                    else row.Cells[i].AddParagraph(Wrap(Clean(valuesRow[i])));
             }
             if (!any) { var row = table.AddRow(); row.Cells[0].MergeRight = headers.Length-1; row.Cells[0].AddParagraph("No records."); }
             section.AddParagraph().Format.SpaceAfter = 4;
+        }
+    }
+    // Lines are cut here, before Arabic is put in display order; the library would cut the finished text in the wrong place.
+    private static void FileName(Paragraph cell, string name, double width)
+    {
+        using var measure = XGraphics.CreateMeasureContext(new XSize(1000, 1000), XGraphicsUnit.Point, XPageDirection.Downwards);
+        var font = new XFont("Arial", 8);
+        for (var rest = ArabicText.Printable(name); rest.Length > 0;)
+        {
+            var take = rest.Length;
+            while (take > 1 && measure.MeasureString(ArabicText.Display(rest[..take]), font).Width > width) take--;
+            if (take < rest.Length && rest.LastIndexOf(' ', take) is var space and > 0) take = space;
+            cell.AddText(ArabicText.Display(rest[..take]));
+            rest = rest[take..].TrimStart();
+            if (rest.Length > 0) cell.AddLineBreak();
         }
     }
     private static string Latin(string s) => new(s.Select(c => c is >= ' ' and <= '\u00ff' ? c : ' ').ToArray());

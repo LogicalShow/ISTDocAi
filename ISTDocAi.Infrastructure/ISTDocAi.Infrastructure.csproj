@@ -50,6 +50,7 @@
     <PackageReference Include="Microsoft.Data.SqlClient" />
     <EmbeddedResource Include="Sql/03_docai_statements.sql" Link="Sql/03_docai_statements.sql" LogicalName="DocAi.Statements.sql" />
     <EmbeddedResource Include="Sql/04_docai_billing.sql" Link="Sql/04_docai_billing.sql" LogicalName="DocAi.Billing.sql" />
+    <EmbeddedResource Include="Data/Seeders/DocAi/initial-models.json" LogicalName="DocAi.InitialModels.json" />
   </ItemGroup>
 <ItemGroup>
 <PackageReference Include="Azure.Storage.Blobs" />

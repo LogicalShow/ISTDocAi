@@ -13,6 +13,7 @@ public sealed record SetupOptions(string? ISTDocAi, string? Kit, bool Yes, bool 
 {
     public static SetupOptions Parse(string[] args)
     {
+        if (args is ["--export-sql", "--help" or "-h"]) args = ["--help"];
         var flags = new HashSet<string>(); var values = new Dictionary<string,string>();
         for (int i=0;i<args.Length;i++)
         {
@@ -29,16 +30,72 @@ public sealed record SetupOptions(string? ISTDocAi, string? Kit, bool Yes, bool 
 
 public static class DevSetupRunner
 {
-    public const string Help = """
+    public const string Purpose = """
+        Prepares a developer's computer to run ISTDocAi and the kit together.
+        Do not run it on a server.
+        """;
+    private const string Steps = """
+        Steps in order
+        1. Close the kit solution in Visual Studio. Have the PFX and password ready for first setup.
+        2. Run 1. If the database is missing or not migrated, setup stops with instructions.
+        3. Start ISTDocAi in Visual Studio (ISTDocAiLocal), wait a minute, then close it.
+        4. Run 1 again, then start ISTDocAi and the kit and test Extract with AI.
+        """;
+    public const string Help = Purpose + "\n" + Steps + "\n\n" + """
         ISTDocAi.DevSetup.exe [--istdocai FOLDER] [--kit FOLDER] [--yes] [--rotate] [--skip-azure] [--help]
         --istdocai and --kit skip the folder questions; pasted paths may include quotes.
-        --export-sql FOLDER exports both embedded SQL files without elevation or setup changes.
+        --export-sql FOLDER exports both embedded SQL files without running setup. DevSetup still requests administrator elevation.
         Close the kit solution in Visual Studio first. Run as administrator.
         --yes skips final confirmation only. --rotate explicitly replaces inconsistent credentials.
         Advanced disposable-test overrides: --protected-file PATH --sql-server SERVER --backup-directory FOLDER
         Exit: 0 success; 1 invalid/refused; 2 environment/action needed; 3 cancelled.
         """;
-    public static async Task<int> Execute(string[] args, SetupEnvironment environment, IProvisionConsole console)
+    private sealed class SessionFolders
+    {
+        public string? Repo { get; set; }
+        public string? Kit { get; set; }
+    }
+
+    public static Task<int> Start(string[] args, SetupEnvironment environment, IProvisionConsole console, Func<string[], Task<int>>? command = null)
+    {
+        if (args.Length != 0) return command is null ? Execute(args, environment, console) : command(args);
+        if (!SetupMenu.ShouldStart(args, console))
+        {
+            console.WriteLine(Help);
+            return Task.FromResult(0);
+        }
+
+        string[]? Rotate()
+        {
+            console.WriteLine("This replaces the kit API key and webhook secret.");
+            console.WriteLine("The service stores the new webhook secret; the development database gets");
+            console.WriteLine("the new API key hash and webhook secret name. Existing secret files get private backups.");
+            return CliPrompts.Ask(console, "Type REPLACE to continue") == "REPLACE" ? ["--rotate"] : throw new CliCancelled();
+        }
+        SetupMenuItem[] items =
+        [
+            SetupFlow.Item(SetupRoute.DevSetup, () => []),
+            SetupFlow.Item(SetupRoute.DevSkipAzure, () => ["--skip-azure"]),
+            SetupFlow.Item(SetupRoute.DevRotate, Rotate),
+            SetupFlow.Item(SetupRoute.DevExport, () => SetupMenu.ExportArguments(console, "DevSetup")),
+            new("9", "Show all commands", false, () => ["--help"])
+        ];
+        var folders = new SessionFolders();
+        var guided = new GuidedConsole(console);
+        var menu = new SetupMenu(guided, "ISTDocAi DevSetup", Purpose, Steps, items, environment.Elevated);
+        return menu.Run(command ?? (values => Execute(values, environment, guided, folders)));
+    }
+
+    public static Task<int> Execute(string[] args, SetupEnvironment environment, IProvisionConsole console) =>
+        Execute(args, environment, console, null);
+
+    private static async Task<int> Execute(string[] args, SetupEnvironment environment, IProvisionConsole console, SessionFolders? folders)
+    {
+        try { return await SetupFlow.Track(console, SetupFlow.Match(SetupFlow.DevTool, args), tracked => ExecuteCore(args, environment, tracked, folders)); }
+        finally { if (folders is null) ConsoleLifetime.Pause(environment.PauseAtExit,console); }
+    }
+
+    private static async Task<int> ExecuteCore(string[] args, SetupEnvironment environment, IProvisionConsole console, SessionFolders? folders)
     {
         try
         {
@@ -46,21 +103,24 @@ public static class DevSetupRunner
             if(options.Help) { console.WriteLine(Help); return 0; }
             if(options.ExportSql is not null) { ExportSql(options.ExportSql); console.WriteLine("DONE SQL exported"); return 0; }
             if(!environment.Elevated) throw new CliEnvironment("Run DevSetup as administrator.");
-            return await Run(options,environment,console);
+            return await Run(options,environment,console,folders);
         }
         catch(SqlException e) when(e.Number is >=50000 and <=51999) { console.WriteLine("REFUSED: "+e.Message); return 1; }
         catch(CliCancelled) { console.WriteLine("Cancelled."); return 3; }
         catch(CliRefusal e) { console.WriteLine(e.Message); return 1; }
         catch(CliEnvironment e) { console.WriteLine("ACTION NEEDED: "+e.Message); return 2; }
         catch(Exception) { console.WriteLine("ACTION NEEDED: Setup failed; details suppressed to protect secrets. Check configuration, permissions and SQL availability, then rerun. Use --rotate only after reviewing partial state."); return 2; }
-        finally { ConsoleLifetime.Pause(environment.PauseAtExit,console); }
     }
-    public static string SelectFolder(string? selected, bool kit, IProvisionConsole console)
+    public static string SelectFolder(string? selected, bool kit, IProvisionConsole console) =>
+        SelectFolder(selected, kit, console, null);
+
+    private static string SelectFolder(string? selected, bool kit, IProvisionConsole console, string? defaultFolder)
     {
         for (var attempt = 0; attempt < 3; attempt++)
         {
             var input = attempt == 0 && selected is not null ? selected : CliPrompts.Ask(console,
-                kit ? "Kit folder (ForwardingUniFreight.Solution or Forwarding.MvcApp)" : "ISTDocAi folder (contains ISTDocAi.sln)");
+                kit ? "Kit folder (ForwardingUniFreight.Solution or Forwarding.MvcApp)" : "ISTDocAi folder (contains ISTDocAi.sln)",
+                attempt == 0 ? defaultFolder : null);
             try
             {
                 var folder = Path.GetFullPath(input.Trim().Trim('"'));
@@ -138,7 +198,7 @@ public static class DevSetupRunner
         var tenant=metadata["tenantId"]?.GetValue<string>()??CliPrompts.Ask(console,"TenantId");
         var client=metadata["clientId"]?.GetValue<string>()??CliPrompts.Ask(console,"ClientId");
         if(!Guid.TryParse(tenant,out _)||!Guid.TryParse(client,out _)) throw new CliRefusal("TenantId and ClientId must be GUIDs.");
-        console.Write("PFX password: "); var password=CliPrompts.Hidden(console);
+        var password=CliPrompts.Password(console,"PFX password");
         var imported=env.ImportCertificate(path,password);
         Merge(local,["DocAi","Identity"],new JsonObject { ["Mode"]="ClientCertificate",["StoreLocation"]="CurrentUser",["TenantId"]=tenant,["ClientId"]=client,["CertificateThumbprint"]=imported });
         SaveJson(localPath,local,env.Account); console.WriteLine("DONE Azure certificate identity");
@@ -195,9 +255,15 @@ public static class DevSetupRunner
         command.Parameters.Add("@RotateInput",System.Data.SqlDbType.Bit).Value=rotate;
         return command;
     }
-    public static async Task<int> Run(SetupOptions options,SetupEnvironment env,IProvisionConsole console)
+    public static Task<int> Run(SetupOptions options,SetupEnvironment env,IProvisionConsole console) =>
+        Run(options,env,console,null);
+
+    private static async Task<int> Run(SetupOptions options,SetupEnvironment env,IProvisionConsole console,SessionFolders? folders)
     {
-        var repo=SelectFolder(options.ISTDocAi,false,console); var kit=SelectFolder(options.Kit,true,console);
+        var repo=SelectFolder(options.ISTDocAi,false,console,folders?.Repo);
+        if (folders is not null) folders.Repo=repo;
+        var kit=SelectFolder(options.Kit,true,console,folders?.Kit);
+        if (folders is not null) folders.Kit=kit;
         console.WriteLine("Close the kit solution in Visual Studio before continuing.");
         EnsureIgnored(kit,env);
         CliPrompts.Confirm(console,options.Yes);
@@ -224,12 +290,14 @@ public static class DevSetupRunner
         var callback=$"https://localhost:{port}/api/DocAi/Webhook";
         using var connection=env.Connection(builder.ConnectionString);
         try { await connection.OpenAsync(); }
-        catch(SqlException e) when(e.Number==4060) { return MissingDatabase(console); }
+        catch(SqlException e) when(e.Number==4060) { return MissingDatabase(console,options); }
         catch(SqlException e) when(e.Number is <50000 or >51999) { throw new CliEnvironment($"Cannot connect to SQL Server '{builder.DataSource}'. Check the server name and that SQL Server is running, then rerun."); }
         using(var readiness=connection.CreateCommand())
         {
             readiness.CommandText="IF OBJECT_ID('dbo.__EFMigrationsHistory','U') IS NULL SELECT 0 ELSE EXEC(N'SELECT COUNT(*) FROM dbo.__EFMigrationsHistory WHERE MigrationId=''20261103000000_ModelMappingProfiles''')";
-            if(Convert.ToInt32(await readiness.ExecuteScalarAsync())==0) return MissingDatabase(console);
+            if(Convert.ToInt32(await readiness.ExecuteScalarAsync())==0) return MissingDatabase(console,options);
+            readiness.CommandText="SELECT COUNT(*) FROM dbo.ModelRegistry";
+            if(Convert.ToInt32(await readiness.ExecuteScalarAsync())==0) return MissingDatabase(console,options,"The ISTDocAi database has no AI models yet. The current ISTDocAi code registers them when it starts.");
         }
         var launch=ReadJson(Path.Combine(serverFolder,"Properties","launchSettings.json"));
         var protectedPath=options.ProtectedFile??launch["profiles"]?["ISTDocAiLocal"]?["environmentVariables"]?["DocAi__Secrets__ProtectedFile__Path"]?.GetValue<string>()??throw new CliRefusal("Protected-file launch setting missing.");
@@ -272,12 +340,14 @@ public static class DevSetupRunner
         var decision=CompanyIdentityCheck.Decide(result,"FWD","UNF");
         if(!decision.Allowed) throw new CliRefusal(decision.Message);
         console.WriteLine("OK "+decision.Message);
-        console.WriteLine("Restart ISTDocAi and the kit, then test Extract with AI");
+        SetupFlow.Show(console,options.SkipAzure?SetupOutcome.DevWithoutAzure:SetupOutcome.DevComplete);
         return options.SkipAzure?2:0;
     }
     public static string SeedMessage(bool changed, bool openingAdded) => openingAdded ? "DONE development seed (opening pages added)" : changed ? "DONE development seed" : "OK development seed already applied";
-    private static int MissingDatabase(IProvisionConsole console)
+    private static int MissingDatabase(IProvisionConsole console,SetupOptions options,string reason="The ISTDocAi database does not exist yet or is not migrated.")
     {
-        console.WriteLine("ACTION NEEDED: Start ISTDocAi once from Visual Studio (profile ISTDocAiLocal) so it creates its database, then run DevSetup again"); return 2;
+        console.WriteLine("ACTION NEEDED: "+reason);
+        SetupFlow.Show(console,SetupOutcome.DevDatabaseMissing,options.Rotate?SetupRoute.DevRotate:options.SkipAzure?SetupRoute.DevSkipAzure:SetupRoute.DevSetup);
+        return 2;
     }
 }

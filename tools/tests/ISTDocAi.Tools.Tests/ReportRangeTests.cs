@@ -15,7 +15,8 @@ public sealed class ReportRangeTests
         {"consumerName":"Azure USD $ price cost Company","consumerCode":"TEST","openingBalance":100,"topUpPages":20,"adjustmentPages":-3,"reversalPages":-10,"chargedPages":7,"chargedRuns":2,"closingBalance":100,"independentClosingBalance":100,
         "note":"PRIVATE_NOTE","operatorIdentity":"PRIVATE_OPERATOR","ledgerCost":123,"hasMoreMovements":true,
         "movements":[{"recordedAtUtc":"2026-11-02T00:00:00Z","kind":"Reversal","pages":-10,"originalRecordedAtUtc":"2026-10-29T00:00:00Z","originalPages":10,"note":"PRIVATE_NOTE","operatorIdentity":"PRIVATE_OPERATOR"}],
-        "usageByHour":[{"hourUtc":"2026-10-31T22:00:00Z","runs":1,"pages":3},{"hourUtc":"2026-11-01T00:00:00Z","runs":1,"pages":4}]}
+        "usageByHour":[{"hourUtc":"2026-10-31T22:00:00Z","runs":1,"pages":3},{"hourUtc":"2026-11-01T00:00:00Z","runs":1,"pages":4}],
+        "documents":[{"recordedAtUtc":"2026-10-31T22:00:00Z","fileName":"CARGO MANIFEST NADIA.pdf","resolvedDocumentTypeCode":"MANIFEST","pages":3,"note":"PRIVATE_NOTE"},{"recordedAtUtc":"2026-11-01T00:00:00Z","resolvedDocumentTypeCode":"BL","pages":4}]}
         """)!;
     private static readonly string[] Base = ["pages", "statement", "--consumer", "TEST", "--from", "2026-11-01", "--to", "2026-11-15", "--time-zone", "egypt"];
     [TestCase("egypt", "2026-01-01", 2)][TestCase("egypt", "2026-07-01", 3)]
@@ -103,6 +104,7 @@ public sealed class ReportRangeTests
         using var pdf = PdfDocument.Open(OperatorReports.Pdf(report, null, true, "StatementRange", "Azure USD $ cost price", "TEST"));
         var text = string.Join(" ", pdf.GetPages().Select(x => x.Text)); Safe(text);
         Assert.That(text, Does.Contain("Dailyusage").And.Contain("first1000movements").And.Contain("Openingbalance"));
+        Assert.That(text, Does.Contain("CARGOMANIFESTNADIA.pdf").And.Contain("Notrecorded").And.Not.Contain("first1000documents"));
         var bad = Fixture(); bad["independentClosingBalance"] = 99L;
         Assert.That(Assert.Throws<ArgumentException>(() => RangeReports.Statement(bad, Period()))!.Message, Is.EqualTo("Statement does not reconcile; no file written."));
     }
@@ -115,6 +117,41 @@ public sealed class ReportRangeTests
         Assert.That(plain.ContainsKey("kind") || plain.ContainsKey("timeZone") || plain.ContainsKey("openingBalance"), Is.False);
         var range = OperatorReports.Normalize(node, true, range: true).AsObject();
         Assert.That(range.ContainsKey("kind") && range.ContainsKey("timeZone") && range.ContainsKey("openingBalance"), Is.True);
+    }
+    [Test]
+    public void File_name_is_the_customers_own_text_and_old_or_empty_names_say_not_recorded()
+    {
+        foreach (var name in new object?[] { null, "", "  ", "document" })
+        {
+            var row = Row(); row["fileName"] = name;
+            Assert.That(RangeReports.DocumentRow(row)["fileName"]!.ToString(), Is.EqualTo("Not recorded"));
+        }
+        Assert.That(RangeReports.DocumentRow(Row())["fileName"]!.ToString(), Is.EqualTo("Not recorded"));
+        foreach (var name in new[] { "price list USD $.pdf", "\u0628\u0648\u0644\u064a\u0635\u0629 12.pdf", "document.pdf" })
+        {
+            var row = Row("Azure price"); row["fileName"] = name; var document = RangeReports.DocumentRow(row);
+            Assert.That(document["fileName"]!.ToString(), Is.EqualTo(name));
+            Assert.That(document["runReason"]!.ToString(), Is.EqualTo("[omitted] [omitted]"));
+            Assert.That(RangeReports.CsvRow(document, Period()), Does.Contain(",\"" + name + "\",\"2\",\"BL\""));
+        }
+        Assert.That(RangeReports.CsvHeader(Period()), Does.StartWith("\"Time (Egypt)\",\"Time (UTC)\",\"File name\",\"Pages\""));
+        // Only the date reports know this field; the top-up and API reports keep their narrower list.
+        Assert.That(OperatorReports.Normalize(JsonNode.Parse("""{"fileName":"a.pdf"}""")!, true).AsObject(), Is.Empty);
+    }
+    [TestCase("=1+1.pdf")][TestCase("-1.pdf")][TestCase("@x.pdf")][TestCase("\tx.pdf")]
+    public void CSV_file_names_cannot_run_as_formulas(string name)
+    {
+        var row = Row(); row["fileName"] = name.Trim('\t') == name ? name : "+" + name;
+        Assert.That(RangeReports.CsvRow(RangeReports.DocumentRow(row), Period()), Does.Contain(",\"'" + row["fileName"]));
+    }
+    [Test]
+    public void Statement_PDF_lists_a_thousand_documents_and_says_when_there_are_more()
+    {
+        var fixture = Fixture(); var documents = new JsonArray();
+        for (var i = 0; i < 1000; i++) documents.Add(JsonNode.Parse($"{{\"recordedAtUtc\":\"2026-11-02T00:00:00Z\",\"fileName\":\"file-{i:0000}.pdf\",\"resolvedDocumentTypeCode\":\"BL\",\"pages\":1}}"));
+        fixture["documents"] = documents; fixture["chargedRuns"] = 1001;
+        using var pdf = PdfDocument.Open(OperatorReports.Pdf(RangeReports.Statement(fixture, Period()), null, true, "StatementRange", "Company", "TEST"));
+        Assert.That(string.Join(" ", pdf.GetPages().Select(x => x.Text)), Does.Contain("file-0000.pdf").And.Contain("file-0999.pdf").And.Contain("Showingfirst1000documents;fulllistintheCSVexport."));
     }
     private static void Safe(string output) => Assert.That(output, Does.Not.Match("(?i)USD|\\$|price|cost|Azure|PRIVATE_NOTE|PRIVATE_OPERATOR|operatorIdentity|\\\"note\\\""));
     internal static Dictionary<string, object?> Row(string reason = "New") => new()
@@ -133,6 +170,7 @@ public sealed class ReportRangeTests
         {
             var count = await RangeReports.CsvFile(path, false, Period(), async callback => { await callback(Row("Azure USD cost price $")); await callback(Row()); });
             Assert.That(count, Is.EqualTo(2)); var text = File.ReadAllText(path); Safe(text);
+            Assert.That(File.ReadAllBytes(path)[..3], Is.EqualTo(new byte[] { 0xEF, 0xBB, 0xBF }), "Excel needs the mark to read Arabic");
             Assert.That(text, Does.StartWith("\"Time (Egypt)\",\"Time (UTC)\""));
             foreach (var exists in new[] { true, false })
             {
