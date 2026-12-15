@@ -76,7 +76,7 @@ public sealed class DevSetupSqlTests : GuardedToolTests
         using var db=new DocAiDbContext(new DbContextOptionsBuilder<DocAiDbContext>().UseSqlServer(service,sql=>sql.CommandTimeout(300)).Options);
         await db.Database.MigrateAsync();
         // The kit tables the AI document install script requires (see tools/sql/kit/CreateAIDocumentTables.sql).
-        await Execute(company,"CREATE TABLE dbo.Customers(ID int PRIMARY KEY); CREATE TABLE dbo.Ports(ID int PRIMARY KEY); CREATE TABLE dbo.Users(ID int PRIMARY KEY); CREATE TABLE dbo.Operations(ID bigint PRIMARY KEY,MasterOperationID bigint NULL,BLType int NULL,HouseNumber nvarchar(50) NULL); CREATE TABLE dbo.Defaults(ID int PRIMARY KEY,CompanyName nvarchar(200),UnEditableCompanyName nvarchar(200)); INSERT dbo.Defaults VALUES(1,N'Disposable company',N'UNF');");
+        await Execute(company,"CREATE TABLE dbo.Customers(ID int PRIMARY KEY); CREATE TABLE dbo.Ports(ID int PRIMARY KEY); CREATE TABLE dbo.ContainerTypes(ID int PRIMARY KEY); CREATE TABLE dbo.Users(ID int PRIMARY KEY); CREATE TABLE dbo.Operations(ID bigint PRIMARY KEY,MasterOperationID bigint NULL,BLType int NULL,HouseNumber nvarchar(50) NULL); CREATE TABLE dbo.Defaults(ID int PRIMARY KEY,CompanyName nvarchar(200),UnEditableCompanyName nvarchar(200)); INSERT dbo.Defaults VALUES(1,N'Disposable company',N'UNF');");
     }
     [TearDown]
     public async Task Cleanup()
@@ -106,11 +106,21 @@ public sealed class DevSetupSqlTests : GuardedToolTests
         await Execute(company, "INSERT dbo.AIDocumentExtractions(ID, ExtractionStatus, RequestedDocumentTypeCode, StoredFileName, OriginalFileName, FileSha256) VALUES(NEWID(), 'Cancelled', 'AUTO', 'fixture.pdf', N'fixture.pdf', CONVERT(binary(32), 1));");
         await Execute(company, sql);
         using var c = new SqlConnection(company); await c.OpenAsync();
-        using var cmd = new SqlCommand("SELECT COUNT(*) FROM dbo.AIDocumentExtractions WHERE ExtractionStatus = 'Cancelled'; SELECT COUNT(*) FROM sys.check_constraints WHERE name = 'CK_AIDocumentExtractions_ExtractionStatus' AND is_disabled = 0 AND is_not_trusted = 0;", c);
+        using var cmd = new SqlCommand("""
+            SELECT COUNT(*) FROM dbo.AIDocumentExtractions WHERE ExtractionStatus = 'Cancelled';
+            SELECT COUNT(*) FROM sys.check_constraints WHERE name = 'CK_AIDocumentExtractions_ExtractionStatus' AND is_disabled = 0 AND is_not_trusted = 0;
+            SELECT OBJECT_ID(N'dbo.ContainerTypeAliases', N'U'),
+                INDEXPROPERTY(OBJECT_ID(N'dbo.ContainerTypeAliases'), N'UX_ContainerTypeAliases_Type_Hash', 'IndexID'),
+                INDEXPROPERTY(OBJECT_ID(N'dbo.ContainerTypeAliases'), N'IX_ContainerTypeAliases_Hash_Active', 'IndexID');
+            """, c);
         using var reader = await cmd.ExecuteReaderAsync();
         Assert.That(await reader.ReadAsync(), Is.True); Assert.That(reader.GetInt32(0), Is.EqualTo(1));
         Assert.That(await reader.NextResultAsync(), Is.True); Assert.That(await reader.ReadAsync(), Is.True);
         Assert.That(reader.GetInt32(0), Is.EqualTo(1));
+        Assert.That(await reader.NextResultAsync(), Is.True); Assert.That(await reader.ReadAsync(), Is.True);
+        Assert.That(reader.IsDBNull(0), Is.False, "ContainerTypeAliases table");
+        Assert.That(reader.IsDBNull(1), Is.False, "UX_ContainerTypeAliases_Type_Hash index");
+        Assert.That(reader.IsDBNull(2), Is.False, "IX_ContainerTypeAliases_Hash_Active index");
     }
     [Test]
     public async Task Kit_tables_refuse_old_singular_table_without_changes()
@@ -120,7 +130,25 @@ public sealed class DevSetupSqlTests : GuardedToolTests
         Assert.That(error.Number, Is.EqualTo(50003));
         Assert.That(error.Message, Does.StartWith("dbo.AIDocumentExtraction (the old singular table) exists."));
         using var c = new SqlConnection(company); await c.OpenAsync();
-        using var cmd = new SqlCommand("SELECT COUNT(*) FROM sys.objects WHERE name IN ('DocAiIdentity','AIDocumentExtractions','AIDocumentBills','CustomerAliases','PortAliases');", c);
+        using var cmd = new SqlCommand("SELECT COUNT(*) FROM sys.objects WHERE name IN ('DocAiIdentity','AIDocumentExtractions','AIDocumentBills','CustomerAliases','PortAliases','ContainerTypeAliases');", c);
+        Assert.That((int)(await cmd.ExecuteScalarAsync())!, Is.EqualTo(0));
+    }
+
+    [Test]
+    public async Task Kit_tables_refuse_missing_container_types_without_changes()
+    {
+        await Execute(company, "DROP TABLE dbo.ContainerTypes;");
+        var error = Assert.ThrowsAsync<SqlException>(() => Execute(company, KitDatabase.Sql("FWD", "UNF")))!;
+        Assert.That(error.Number, Is.EqualTo(50001));
+        using var c = new SqlConnection(company); await c.OpenAsync();
+        using var cmd = new SqlCommand("""
+            SELECT COUNT(*)
+                + CASE WHEN TYPE_ID(N'dbo.AIDocumentBillRows') IS NULL THEN 0 ELSE 1 END
+                + CASE WHEN INDEXPROPERTY(OBJECT_ID(N'dbo.Operations'), N'IX_Operations_BillWorkflow_HouseNumber', 'IndexID') IS NULL THEN 0 ELSE 1 END
+            FROM sys.tables
+            WHERE schema_id = SCHEMA_ID(N'dbo')
+                AND name IN ('DocAiIdentity','AIDocumentExtractions','AIDocumentBills','CustomerAliases','PortAliases','ContainerTypeAliases');
+            """, c);
         Assert.That((int)(await cmd.ExecuteScalarAsync())!, Is.EqualTo(0));
     }
 

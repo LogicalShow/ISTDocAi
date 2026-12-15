@@ -43,6 +43,8 @@ public sealed class KitDatabaseTests
         Assert.That(sql, Does.Contain("CREATE TABLE dbo.AIDocumentExtractions"));
         Assert.That(sql, Does.Contain("CONSTRAINT CK_AIDocumentExtractions_ExtractionStatus CHECK (ExtractionStatus IN ('Pending', 'Submitted', 'Completed', 'Failed', 'Cancelled'))"));
         Assert.That(sql, Does.Contain("CREATE TABLE dbo.PortAliases"));
+        Assert.That(sql, Does.Contain("CREATE TABLE dbo.ContainerTypeAliases"));
+        Assert.That(sql, Does.Contain("FOREIGN KEY (ContainerTypeID) REFERENCES dbo.ContainerTypes(ID)"));
         Assert.That(sql, Does.Contain("IX_Operations_BillWorkflow_HouseNumber"));
         Assert.That(sql, Does.Contain("THROW 50003, 'dbo.AIDocumentExtraction (the old singular table) exists."));
         Assert.That(sql, Does.Contain("THROW 50003, 'dbo.AIDocumentBills has the old review shape"));

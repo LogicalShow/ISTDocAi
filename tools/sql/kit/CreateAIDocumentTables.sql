@@ -17,6 +17,7 @@
 --   AIDocumentBillRows     the table type the extraction uses to save all of a document's bills at once.
 --   CustomerAliases        customer names learnt from confirmed reviews.
 --   PortAliases            port names learnt from confirmed reviews.
+--   ContainerTypeAliases  container-type names learnt from confirmed reviews.
 --   DocAiIdentity          the company code this database sends to the DocAi service.
 --   IX_Operations_BillWorkflow_HouseNumber   on dbo.Operations, for the duplicate house check.
 --
@@ -29,7 +30,7 @@
 -- development tables (AiDocuments, AiBills, AiBillRows, DocumentReviews, BillReviews).
 --
 -- Requires SQL Server 2016 or later (ISJSON checks) and the existing dbo.Defaults, dbo.Customers,
--- dbo.Ports, dbo.Users and dbo.Operations.
+-- dbo.Ports, dbo.ContainerTypes, dbo.Users and dbo.Operations.
 -- =====================================================================================================
 
 -- Set these before running.
@@ -72,15 +73,16 @@ IF DATALENGTH(@ProductCode) + 1 + DATALENGTH(@TenantCode) > 30
 
 IF OBJECT_ID(N'dbo.Defaults', N'U') IS NULL OR OBJECT_ID(N'dbo.Customers', N'U') IS NULL
    OR OBJECT_ID(N'dbo.Ports', N'U') IS NULL OR OBJECT_ID(N'dbo.Users', N'U') IS NULL
-   OR OBJECT_ID(N'dbo.Operations', N'U') IS NULL
-    THROW 50001, 'dbo.Defaults, dbo.Customers, dbo.Ports, dbo.Users or dbo.Operations is missing. Select the correct company database before running this script.', 1;
+   OR OBJECT_ID(N'dbo.ContainerTypes', N'U') IS NULL OR OBJECT_ID(N'dbo.Operations', N'U') IS NULL
+    THROW 50001, 'dbo.Defaults, dbo.Customers, dbo.Ports, dbo.ContainerTypes, dbo.Users or dbo.Operations is missing. Select the correct company database before running this script.', 1;
 
 IF NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.Customers') AND name = N'ID' AND system_type_id = TYPE_ID(N'int'))
    OR NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.Ports') AND name = N'ID' AND system_type_id = TYPE_ID(N'int'))
+   OR NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.ContainerTypes') AND name = N'ID' AND system_type_id = TYPE_ID(N'int'))
    OR NOT EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.Operations') AND name = N'ID' AND system_type_id = TYPE_ID(N'bigint'))
    OR COL_LENGTH('dbo.Operations', 'HouseNumber') IS NULL OR COL_LENGTH('dbo.Operations', 'MasterOperationID') IS NULL
    OR COL_LENGTH('dbo.Operations', 'BLType') IS NULL
-    THROW 50001, 'Expected Customers.ID and Ports.ID as int, Operations.ID as bigint, and Operations.HouseNumber, MasterOperationID and BLType. Check the company database schema.', 1;
+    THROW 50001, 'Expected Customers.ID, Ports.ID and ContainerTypes.ID as int, Operations.ID as bigint, and Operations.HouseNumber, MasterOperationID and BLType. Check the company database schema.', 1;
 
 -- The old singular table is refused, never renamed or left behind (the kit's script does the same).
 IF OBJECT_ID(N'dbo.AIDocumentExtraction') IS NOT NULL
@@ -102,7 +104,8 @@ IF TYPE_ID(N'dbo.AIDocumentBillRows') IS NOT NULL
 
 IF (OBJECT_ID(N'dbo.CustomerAliases', N'U') IS NOT NULL AND COL_LENGTH('dbo.CustomerAliases', 'SourceAIDocumentBillID') IS NULL)
    OR (OBJECT_ID(N'dbo.PortAliases', N'U') IS NOT NULL AND COL_LENGTH('dbo.PortAliases', 'SourceAIDocumentBillID') IS NULL)
-    THROW 50003, 'dbo.CustomerAliases or dbo.PortAliases exists without SourceAIDocumentBillID. Check the table before running this script again.', 1;
+   OR (OBJECT_ID(N'dbo.ContainerTypeAliases', N'U') IS NOT NULL AND COL_LENGTH('dbo.ContainerTypeAliases', 'SourceAIDocumentBillID') IS NULL)
+    THROW 50003, 'dbo.CustomerAliases, dbo.PortAliases or dbo.ContainerTypeAliases exists without SourceAIDocumentBillID. Check the table before running this script again.', 1;
 
 IF OBJECT_ID(N'dbo.DocAiIdentity') IS NOT NULL AND OBJECT_ID(N'dbo.DocAiIdentity', N'U') IS NULL
     THROW 50001, 'dbo.DocAiIdentity exists but is not a table. Check the company database schema.', 1;
@@ -367,7 +370,33 @@ BEGIN TRY
         CREATE INDEX IX_PortAliases_Hash_Active ON dbo.PortAliases(AliasHash, IsActive) INCLUDE (PortID, NormalizedAlias, Alias);
 
     -- -------------------------------------------------------------------------------------------------
-    -- 7. Supports phase 3's transactional duplicate-house check.
+    -- 7. ContainerTypeAliases: container-type names learnt the same way, at final reference confirmation.
+    -- -------------------------------------------------------------------------------------------------
+    IF OBJECT_ID(N'dbo.ContainerTypeAliases', N'U') IS NULL
+        CREATE TABLE dbo.ContainerTypeAliases
+        (
+            ID bigint IDENTITY(1,1) NOT NULL,
+            ContainerTypeID int NOT NULL,
+            Alias nvarchar(500) NOT NULL,
+            NormalizedAlias nvarchar(500) NOT NULL,
+            AliasHash binary(32) NOT NULL,
+            IsActive bit NOT NULL CONSTRAINT DF_ContainerTypeAliases_IsActive DEFAULT (1),
+            CreatedBy int NOT NULL,
+            CreatedAt datetime2(7) NOT NULL CONSTRAINT DF_ContainerTypeAliases_CreatedAt DEFAULT (SYSDATETIME()),
+            SourceAIDocumentBillID uniqueidentifier NULL,
+            CONSTRAINT PK_ContainerTypeAliases PRIMARY KEY (ID),
+            CONSTRAINT FK_ContainerTypeAliases_ContainerTypes FOREIGN KEY (ContainerTypeID) REFERENCES dbo.ContainerTypes(ID),
+            CONSTRAINT CK_ContainerTypeAliases_Name CHECK (LEN(NormalizedAlias) > 0),
+            CONSTRAINT CK_ContainerTypeAliases_Hash CHECK (AliasHash = CONVERT(binary(32), HASHBYTES('SHA2_256', NormalizedAlias)))
+        );
+    IF INDEXPROPERTY(OBJECT_ID(N'dbo.ContainerTypeAliases'), N'UX_ContainerTypeAliases_Type_Hash', 'IndexID') IS NULL
+        CREATE UNIQUE INDEX UX_ContainerTypeAliases_Type_Hash ON dbo.ContainerTypeAliases(ContainerTypeID, AliasHash);
+    IF INDEXPROPERTY(OBJECT_ID(N'dbo.ContainerTypeAliases'), N'IX_ContainerTypeAliases_Hash_Active', 'IndexID') IS NULL
+        CREATE INDEX IX_ContainerTypeAliases_Hash_Active ON dbo.ContainerTypeAliases(AliasHash, IsActive)
+            INCLUDE (ContainerTypeID, NormalizedAlias, Alias);
+
+    -- -------------------------------------------------------------------------------------------------
+    -- 8. Supports phase 3's transactional duplicate-house check.
     -- -------------------------------------------------------------------------------------------------
     IF INDEXPROPERTY(OBJECT_ID(N'dbo.Operations'), N'IX_Operations_BillWorkflow_HouseNumber', 'IndexID') IS NULL
         EXEC (N'CREATE INDEX IX_Operations_BillWorkflow_HouseNumber ON dbo.Operations(HouseNumber) INCLUDE (ID, MasterOperationID) WHERE BLType = 2;');
@@ -391,7 +420,7 @@ END CATCH;
 
 
 -- -----------------------------------------------------------------------------------------------------
--- 8. Result
+-- 9. Result
 -- -----------------------------------------------------------------------------------------------------
 EXEC sys.sp_executesql N'SELECT ProductCode, TenantCode, ConsumerCode FROM dbo.DocAiIdentity ORDER BY ProductCode;';
 PRINT 'AI document tables are ready.';
