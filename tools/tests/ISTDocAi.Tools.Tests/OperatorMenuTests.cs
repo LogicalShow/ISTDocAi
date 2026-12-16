@@ -20,8 +20,13 @@ public sealed class OperatorMenuTests
         public ConsoleKeyInfo ReadKey() => throw new AssertionException("Unexpected secret prompt");
         public void Write(string text) => Output.Add(text);
         public void WriteLine(string text) => Output.Add(text);
+        public void ReplaceInput(int echoedLength, string replacement)
+        {
+            Output.RemoveRange(Output.Count - echoedLength, echoedLength);
+            if (replacement.Length > 0) Output.Add(replacement);
+        }
     }
-    private static readonly string[] Connection = ["c", "SQL01", "", "yes", ""];
+    private static readonly string[] Connection = ["c", "", "SQL01", "", "yes", "", ""];
     private static OperatorMenu Menu(Fake c, JsonNode? cycles = null) => new(c) { PriceStatusReader = (_, _, _) => Task.FromResult(new AzurePriceStatus(new JsonObject())), CycleReader = _ => cycles is null ? throw new Exception("secret reader failure") : Task.FromResult(cycles) };
     private static JsonNode Cycles(bool more = false) => JsonNode.Parse("""
         {"prelude":{},"cycles":[
@@ -32,7 +37,7 @@ public sealed class OperatorMenuTests
     [TestCase("warning")][TestCase("stale")][TestCase("empty")][TestCase("missing")][TestCase("error")]
     public async Task Price_banner_cache_refresh_and_route(string mode)
     {
-        var c = new Fake(Connection.Concat(["3", "4", "", "0", "c", "SQL02", "", "no", "", "0"]).ToArray());
+        var c = new Fake(Connection.Concat(["3", "4", "", "0", "c", "", "SQL02", "", "no", "", "", "0"]).ToArray());
         var reads = 0; var calls = new List<string[]>();
         var data = AzurePriceStatusTests.Fixture();
         if (mode == "missing") data["historyAvailable"] = false;
@@ -236,7 +241,7 @@ public sealed class OperatorMenuTests
         // A failed injected reader exercises the original manual grant input without SQL access.
         var lines = picker
             ? Connection.Concat([section, choice, "TEST"]).Concat(fields)
-            : new[] { section, choice, "TEST" }.Concat(fields).Concat(["SQL01", "", "yes"]);
+            : new[] { section, choice, "TEST" }.Concat(fields).Concat(["", "SQL01", "", "yes", ""]);
         var c = new Fake(lines.Concat(["", "0", "0"]).ToArray());
         string[]? call = null;
         await Menu(c).Run(a => { call = a; return Task.FromResult(0); });
@@ -373,7 +378,7 @@ public sealed class OperatorMenuTests
     [Test]
     public async Task Defaults_invalid_choices_connection_reuse_and_safe_errors()
     {
-        var c = new Fake("bad", "1", "bad", "1", "TEST", "SQL01", "", "no", "", "1", "", "", "0", "c", "SQL02", "Other", "yes", "", "1", "1", "", "", "0", "0");
+        var c = new Fake("bad", "1", "bad", "1", "TEST", "", "SQL01", "", "no", "", "", "1", "", "", "0", "c", "", "SQL02", "Other", "yes", "", "", "1", "1", "", "", "0", "0");
         var calls = new List<string[]>();
         await Menu(c).Run(a => { calls.Add(a); if (calls.Count == 1) throw new Exception("secret connection string"); return Task.FromResult(2); });
         Assert.That(calls.Count, Is.EqualTo(3)); Assert.That(calls[1], Is.EqualTo(calls[0]));

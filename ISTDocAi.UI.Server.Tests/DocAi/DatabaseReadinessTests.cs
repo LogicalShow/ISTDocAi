@@ -29,6 +29,8 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Microsoft.Data.SqlClient;
+using System.Reflection;
 namespace ISTDocAi.UI.Server.Tests.DocAi;
 public sealed class DatabaseReadinessTests
 {
@@ -63,18 +65,57 @@ public sealed class DatabaseReadinessTests
         Assert.Equal("DATABASE_CONFIGURATION_INVALID", gate.Status.Code);
         Assert.Single(logger.Lines);
         Assert.Contains("database.initialization_failed", logger.Lines[0]);
-        Assert.DoesNotContain("Exception", logger.Lines[0]);
+        Assert.Equal("DatabaseInitializationException", logger.Fields["exceptionType"]);
+        Assert.Null(logger.Fields["sqlError"]);
+        Assert.Null(logger.Fields["sqlState"]);
+    }
+
+    [TestCase(18456, "DATABASE_INITIALIZATION_FAILED")]
+    [TestCase(-2, "DATABASE_INITIALIZATION_TIMEOUT")]
+    public async Task Wrapped_sql_failure_logs_only_the_exception_type_and_sql_numbers(int number, string code)
+    {
+        const string privateMessage = "PRIVATE_SQL_MESSAGE";
+        var errors = (SqlErrorCollection)Activator.CreateInstance(typeof(SqlErrorCollection), true)!;
+        var constructor = typeof(SqlError).GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance)
+            .First(c => c.GetParameters().Length == 9);
+        var sqlError = constructor.Invoke([number, (byte)7, (byte)14, "PRIVATE_SERVER", privateMessage, "PRIVATE_PROC", 1, 0, null]);
+        typeof(SqlErrorCollection).GetMethod("Add", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(errors, [sqlError]);
+        var sqlException = (SqlException)typeof(SqlException).GetMethod("CreateException", BindingFlags.NonPublic | BindingFlags.Static,
+            null, [typeof(SqlErrorCollection), typeof(string)], null)!.Invoke(null, [errors, "1.0"])!;
+        Exception failure = new InvalidOperationException("PRIVATE_WRAPPER_MESSAGE", new AggregateException(sqlException));
+        if (number == -2) failure = new DatabaseInitializationException(code, failure);
+
+        var gate = new DatabaseReadiness();
+        var logger = new FailureLogger();
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var initializer = new UnifiedDatabaseInitializer(new FailingOptions(failure), gate,
+            services.GetRequiredService<IServiceScopeFactory>(), new ConfigurationBuilder().Build(), logger);
+        Assert.False(await initializer.InitializeAsync());
+        Assert.Equal(code, gate.Status.Code);
+        Assert.Single(logger.Lines);
+        Assert.Contains("database.initialization_failed", logger.Lines[0]);
+        Assert.Contains($"exceptionType=SqlException sqlError={number} sqlState=7", logger.Lines[0]);
+        Assert.DoesNotContain("PRIVATE_", logger.Lines[0]);
+        Assert.Equal(number, logger.Fields["sqlError"]);
+        Assert.Equal((byte)7, logger.Fields["sqlState"]);
+    }
+
+    private sealed class FailingOptions(Exception error) : IOptions<DatabaseOptions>
+    {
+        public DatabaseOptions Value => throw error;
     }
 
     private sealed class FailureLogger : Microsoft.Extensions.Logging.ILogger<UnifiedDatabaseInitializer>
     {
         public List<string> Lines { get; } = [];
+        public Dictionary<string, object?> Fields { get; private set; } = [];
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel level) => true;
         public void Log<TState>(Microsoft.Extensions.Logging.LogLevel level, Microsoft.Extensions.Logging.EventId id,
             TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
             Assert.Null(exception);
+            Fields = ((IEnumerable<KeyValuePair<string, object?>>)state!).ToDictionary();
             Lines.Add(formatter(state, exception));
         }
     }

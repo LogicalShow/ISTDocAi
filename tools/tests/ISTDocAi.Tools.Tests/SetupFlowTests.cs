@@ -163,5 +163,10 @@ public sealed class SetupFlowTests
         public ConsoleKeyInfo ReadKey() => throw new AssertionException("Unexpected key prompt.");
         public void Write(string text) => Output.Add(text);
         public void WriteLine(string text) => Output.Add(text);
+        public void ReplaceInput(int echoedLength, string replacement)
+        {
+            Output.RemoveRange(Output.Count - echoedLength, echoedLength);
+            if (replacement.Length > 0) Output.Add(replacement);
+        }
     }
 }

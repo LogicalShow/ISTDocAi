@@ -39,6 +39,11 @@ public sealed class ModelReviewTests
         public ConsoleKeyInfo ReadKey() => throw new AssertionException("Unexpected prompt");
         public void Write(string text) => Output.Add(text);
         public void WriteLine(string text) => Output.Add(text);
+        public void ReplaceInput(int echoedLength, string replacement)
+        {
+            Output.RemoveRange(Output.Count - echoedLength, echoedLength);
+            if (replacement.Length > 0) Output.Add(replacement);
+        }
     }
     internal static HttpResponseMessage Response(JsonObject model) => new(HttpStatusCode.OK) { Content = new StringContent(model.ToJsonString()) };
     internal static JsonObject Scalar(string type = "string") => new() { ["type"] = type };

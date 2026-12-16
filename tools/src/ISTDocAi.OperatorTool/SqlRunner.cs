@@ -11,12 +11,18 @@ public sealed class SqlRunner(string server, string database, bool trust) : IAsy
     private SqlConnection? connection;
     public static string ConnectionString(string server, string database, bool trust)
     {
+        var builder = CreateBuilder(server, database, trust);
+        SqlLoginSession.Apply(builder);
+        return builder.ConnectionString;
+    }
+    internal static SqlConnectionStringBuilder CreateBuilder(string server, string database, bool trust)
+    {
         ValidateNames(server, database);
         return new SqlConnectionStringBuilder
         {
             DataSource = server, InitialCatalog = database, IntegratedSecurity = true, Encrypt = SqlConnectionEncryptOption.Mandatory,
             TrustServerCertificate = trust, ConnectTimeout = 10, ApplicationName = "ISTDocAi.OperatorTool"
-        }.ConnectionString;
+        };
     }
     public static void ValidateNames(string server, string database)
     {
@@ -25,17 +31,12 @@ public sealed class SqlRunner(string server, string database, bool trust) : IAsy
     }
     public async Task<List<List<Dictionary<string, object?>>>> Execute(string sql)
     {
-        if (connection is null)
-        {
-            connection = new SqlConnection(ConnectionString(server, database, trust));
-            try { await connection.OpenAsync(); }
-            catch (SqlException) { throw new InvalidOperationException($"Cannot connect to SQL Server '{server}'. Check Windows permissions, database, encryption and certificate trust."); }
-        }
+        var openConnection = await Open();
         var sets = new List<List<Dictionary<string, object?>>>();
         foreach (var batch in Regex.Split(sql, @"^\s*GO\s*$", RegexOptions.Multiline | RegexOptions.IgnoreCase))
         {
             if (string.IsNullOrWhiteSpace(batch)) continue;
-            using var command = new SqlCommand(batch, connection) { CommandTimeout = 30 };
+            using var command = new SqlCommand(batch, openConnection) { CommandTimeout = 30 };
             await using var reader = await command.ExecuteReaderAsync();
             do
             {
@@ -61,13 +62,8 @@ public sealed class SqlRunner(string server, string database, bool trust) : IAsy
     }
     public async Task Stream(string query, Func<Dictionary<string, object?>, Task> rowCallback)
     {
-        if (connection is null)
-        {
-            connection = new SqlConnection(ConnectionString(server, database, trust));
-            try { await connection.OpenAsync(); }
-            catch (SqlException) { throw new InvalidOperationException("Cannot connect to SQL Server. Check Windows permissions, database, encryption and certificate trust."); }
-        }
-        using var command = new SqlCommand(query, connection) { CommandTimeout = 30 };
+        var openConnection = await Open();
+        using var command = new SqlCommand(query, openConnection) { CommandTimeout = 30 };
         await using var reader = await command.ExecuteReaderAsync(CommandBehavior.SequentialAccess);
         while (await reader.ReadAsync())
         {
@@ -76,5 +72,26 @@ public sealed class SqlRunner(string server, string database, bool trust) : IAsy
             await rowCallback(row);
         }
     }
+    private async Task<SqlConnection> Open()
+    {
+        if (connection is not null) return connection;
+
+        var next = new SqlConnection(ConnectionString(server, database, trust));
+        try
+        {
+            await next.OpenAsync();
+            return connection = next;
+        }
+        catch (SqlException e)
+        {
+            await next.DisposeAsync();
+            throw new InvalidOperationException(ConnectionError(server, e.Number));
+        }
+    }
+
+    internal static string ConnectionError(string server, int number) => number == 18456
+        ? "SQL Server refused the login or password."
+        : $"Cannot connect to SQL Server '{server}'. Check login permissions, database, encryption and certificate trust.";
+
     public async ValueTask DisposeAsync() { if (connection is not null) await connection.DisposeAsync(); }
 }

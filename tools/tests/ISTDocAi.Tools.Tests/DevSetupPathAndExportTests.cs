@@ -207,5 +207,10 @@ public sealed class DevSetupPathAndExportTests
         public ConsoleKeyInfo ReadKey() => throw new AssertionException("No secret prompt expected");
         public void Write(string text) => Prompts.Add(text);
         public void WriteLine(string text) => Lines.Add(text);
+        public void ReplaceInput(int echoedLength, string replacement)
+        {
+            Prompts.RemoveRange(Prompts.Count - echoedLength, echoedLength);
+            if (replacement.Length > 0) Prompts.Add(replacement);
+        }
     }
 }

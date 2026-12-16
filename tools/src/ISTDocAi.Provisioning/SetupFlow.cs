@@ -4,7 +4,8 @@ public enum SetupRoute
 {
     KitDatabase, KitPrepare, KitActivate, KitStatus, KitPairing, KitCancel, KitExport,
     ServerPackage, ServerInstall, ServerApply, ServerCheck, ServerStatus, ServerUpdate, ServerRenew, ServerExport, ServerRemove, ServerCertificate,
-    DevSetup, DevSkipAzure, DevRotate, DevExport
+    DevSetup, DevSkipAzure, DevRotate, DevExport,
+    KitTrust
 }
 
 public enum SetupOutcome
@@ -14,7 +15,8 @@ public enum SetupOutcome
     ServerNotInstalled, ServerPackageBuilt, ServerLoginExported, ServerLoginDba, ServerInstalled, ServerHealthy, ServerHealthyWithCustomer,
     ServerRegistered, ServerRegistrationPending, ServerStatusShown, ServerUpdated, ServerRenewed,
     DevDatabaseMissing, DevComplete, DevWithoutAzure,
-    OperatorServerIdentityCreated, OperatorDeveloperIdentityCreated, OperatorIdentityRenewed
+    OperatorServerIdentityCreated, OperatorDeveloperIdentityCreated, OperatorIdentityRenewed,
+    KitCertificateTrusted, KitCertificateTrustNeeded
 }
 
 public sealed record SetupStep(SetupRoute Route, string Tool, string Choice, string Label, bool RequiresAdministrator, string Command)
@@ -29,10 +31,13 @@ internal sealed class GuidedConsole(IProvisionConsole inner) : IInteractiveProvi
     private IReadOnlyList<string>? guidance;
     public bool HasGuidance => guidance is not null;
     public bool IsInputRedirected => inner is IInteractiveProvisionConsole input ? input.IsInputRedirected : Console.IsInputRedirected;
+    public bool IsOutputRedirected => inner is IInteractiveProvisionConsole output && output.IsOutputRedirected;
     public string? ReadLine() => inner.ReadLine();
     public ConsoleKeyInfo ReadKey() => inner.ReadKey();
     public void Write(string text) => inner.Write(text);
     public void WriteLine(string text) => inner.WriteLine(text);
+    public int EchoInput(char character) => inner.EchoInput(character);
+    public void ReplaceInput(int echoedLength, string replacement) => inner.ReplaceInput(echoedLength, replacement);
     public void Set(IReadOnlyList<string> lines) => guidance = lines;
     public void Flush()
     {
@@ -62,10 +67,11 @@ public static class SetupFlow
         new(SetupRoute.KitDatabase, KitTool, "1", "Create the AI tables in the company database", false, "database"),
         new(SetupRoute.KitPrepare, KitTool, "2", "Prepare and get the pairing code", true, "prepare"),
         new(SetupRoute.KitActivate, KitTool, "3", "Activate", true, "activate"),
-        new(SetupRoute.KitStatus, KitTool, "4", "Status", true, "status"),
+        new(SetupRoute.KitStatus, KitTool, "4", "Status", false, "status"),
         new(SetupRoute.KitPairing, KitTool, "5", "Show the pairing code again", true, "pairing"),
         new(SetupRoute.KitCancel, KitTool, "6", "Cancel a prepared setup (before Activate only)", true, "cancel"),
         new(SetupRoute.KitExport, KitTool, "7", "Export the tables SQL for the DBA (instead of 1)", false, "--export-sql"),
+        new(SetupRoute.KitTrust, KitTool, "8", "Trust the DocAi HTTPS certificate (self-signed DocAi certificate only)", true, "trust-certificate"),
         new(SetupRoute.ServerPackage, ServerTool, "1", "Build the install package (the folder you copy to the server)", false, "package"),
         new(SetupRoute.ServerInstall, ServerTool, "2", "Install", true, "install"),
         new(SetupRoute.ServerApply, ServerTool, "3", "Register a customer (apply)", true, "apply"),
@@ -142,6 +148,10 @@ public static class SetupFlow
             first: "check on the DocAi server that ServerSetup " + Step(SetupRoute.ServerApply).Name + " finished and its SQL was run. Then wait one minute."),
         SetupOutcome.KitUnreachable => Next(SetupRoute.KitActivate, Here,
             first: "check that the DocAi service is running, and that this server can open its address and trusts its HTTPS certificate."),
+        SetupOutcome.KitCertificateTrustNeeded => Next(SetupRoute.KitTrust, Here, first: "compare thumbprints first using ServerSetup > " + Step(SetupRoute.ServerCheck).Name + "."),
+        SetupOutcome.KitCertificateTrusted => current == SetupRoute.KitActivate
+            ? Next(SetupRoute.KitActivate, Here)
+            : Next(SetupRoute.KitStatus, Here, first: "open AI Usage in the kit, or check the connection here."),
         SetupOutcome.KitCancelled => Next(SetupRoute.KitPrepare, Here, note: "only if you want to start the setup again."),
         SetupOutcome.KitNotProvisioned => Next(SetupRoute.KitDatabase, Here,
             then: "if the AI tables already exist, go directly to " + Step(SetupRoute.KitPrepare).Name + "."),
@@ -153,10 +163,10 @@ public static class SetupFlow
             tool: ServerTool + " inside the copied folder",
             then: "if the service is already installed there, choose " + Step(SetupRoute.ServerUpdate).Name + " instead."),
         SetupOutcome.ServerLoginExported => Next(SetupRoute.ServerInstall, DocAiServer,
-            first: "the DBA replaces WINDOWS_DOMAIN\\APP_ACCOUNT in the file with the pool's Windows account and runs it on the SQL Server.",
+            first: "the DBA fills in the app login in the exported template and runs it on the SQL Server.",
             then: "answer 2 (DBA already ran it) at the App-login SQL question."),
         SetupOutcome.ServerLoginDba => Next(SetupRoute.ServerInstall, Here,
-            first: "the DBA runs app-login.sql (in the package's sql folder) on the SQL Server.",
+            first: "the DBA runs app-login.sql (in the package's sql folder) on the SQL Server. For a SQL login, use the same password you enter in Install.",
             then: "answer 2 (DBA already ran it) at the App-login SQL question. Install continues where it stopped."),
         SetupOutcome.ServerInstalled or SetupOutcome.ServerStatusShown or SetupOutcome.ServerUpdated => Next(SetupRoute.ServerCheck, Here),
         SetupOutcome.ServerHealthy => Next(SetupRoute.KitDatabase, KitServer),

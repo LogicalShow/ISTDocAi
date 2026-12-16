@@ -12,6 +12,7 @@ public interface IOperatorConsole : IProvisionConsole
 public sealed partial class OperatorMenu(IProvisionConsole console)
 {
     public Func<string, string, bool, Task<AzurePriceStatus>>? PriceStatusReader { get; init; }
+    internal Func<string, string, bool> SqlProbe { get; init; } = SqlConnectionTest.Open;
     private AzurePriceStatus? priceStatus;
     private bool priceStatusDirty;
     private async Task RefreshPrices()
@@ -86,6 +87,7 @@ public sealed partial class OperatorMenu(IProvisionConsole console)
                 }
             }
             catch (CliCancelled) { console.WriteLine("CANCELLED: No further action taken."); }
+            catch (CliRefusal e) { console.WriteLine("REFUSED: " + e.Message); }
             catch (Exception e) when (e is ArgumentException or InvalidOperationException) { console.WriteLine("REFUSED: " + e.Message); }
             catch (Exception) { console.WriteLine("REFUSED: Menu action failed; details suppressed."); }
             console.WriteLine("Press Enter to return to the menu");
@@ -94,10 +96,42 @@ public sealed partial class OperatorMenu(IProvisionConsole console)
     }
     private void Connection()
     {
-        var nextServer = Required("SQL Server", server);
+        var choice = CliPrompts.Ask(console, "SQL connection: 1) answer questions 2) paste connection string", "1").Trim();
+        if (choice == "2")
+        {
+            PasteConnection();
+            return;
+        }
+        if (choice != "1") throw new CliRefusal("Choose 1 or 2.");
+
+        var nextServer = SqlNames.SqlServerName(Required("SQL Server", server));
         var nextDatabase = Required("Database", database);
         SqlRunner.ValidateNames(nextServer, nextDatabase);
         var trust = CliPrompts.Ask(console, "TrustServerCertificate? yes/no", TrustServerCertificate == true ? "yes" : "no").Equals("yes", StringComparison.OrdinalIgnoreCase);
+        var sqlUser = CliPrompts.Ask(console, "SQL login (blank = my Windows login)");
+        SqlLoginSession.Select(sqlUser, console);
+        SetConnection(nextServer, nextDatabase, trust);
+    }
+    private void PasteConnection()
+    {
+        while (true)
+        {
+            var pasted = ServerConnectionString.Paste(console, "SQL connection string", OperatorArguments.ValidatePastedDatabase);
+            var failure = SqlLoginSession.TestAndSelect(pasted, console, SqlProbe);
+            if (failure is null)
+            {
+                SetConnection(pasted.Server, pasted.Database, pasted.TrustServerCertificate);
+                return;
+            }
+
+            console.WriteLine(failure);
+            var choice = CliPrompts.Ask(console, "SQL connection test failed: 1) paste again 2) cancel", "1").Trim();
+            if (choice == "2") throw new CliCancelled();
+            if (choice != "1") throw new CliRefusal("Choose 1 or 2.");
+        }
+    }
+    private void SetConnection(string nextServer, string nextDatabase, bool trust)
+    {
         priceStatusDirty = true;
         server = nextServer;
         database = nextDatabase;

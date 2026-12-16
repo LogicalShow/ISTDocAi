@@ -18,6 +18,7 @@ DevSetup موجود جوه repo الـ ISTDocAi نفسه (`tools/`)، وهتشغ
    - مش متأكد؟ شغّل في PowerShell: `Get-Service -Name 'MSSQL*'`
    - لو ظهر `MSSQLSERVER` يبقى تكتب **`.`** (نقطة بس). ما تكتبش `localhost`: على SQL Server الجديد بيكون TCP/IP مقفول، و`localhost` مش هتتوصل.
    - لو ظهر `MSSQL$SQLEXPRESS` يبقى تكتب `.\SQLEXPRESS`، وكده مع أي اسم تاني.
+   - الاسم اللي بيبدأ أو بينتهي بـ `\` بيترفض في سؤال `SQL Server` وفي `--sql-server`. لو القيمة المحفوظة `.\` ودوست Enter عشان تستخدمها، الأداة هترفضها. شغّل الأمر تاني واكتب `.` للـ default instance، أو `.\NAME` لو الـ instance ليها اسم.
 3. **اعمل clone للاتنين في أي مكان على جهازك:**
    - repo ISTDocAi، والرابط هتاخده من Anter.
    - الكيت على branch اسمه `Development`.
@@ -37,8 +38,15 @@ DevSetup موجود جوه repo الـ ISTDocAi نفسه (`tools/`)، وهتشغ
    | `Kit folder` | مسار فولدر `ForwardingUniFreight.Solution` أو `Forwarding.MvcApp` |
    | `Continue?` | `yes` |
    | `SQL Server [...]` | اسم الـ SQL Server بتاعك. **ما تدوسش Enter على القيمة الافتراضية**، دي اسم السيرفر عند Anter |
+   | `ISTDocAi database login: 1) Windows 2) SQL login` | اختار `1` عشان يدخل بحساب ويندوز الحالي، أو `2` عشان يدخل باسم مستخدم وكلمة سر من SQL Server. لو الاتصال الحالي فيه `User ID` و`Integrated Security` مقفولة، Enter بيختار `2`. في باقي الحالات بيختار `1` |
+   | `SQL login name` | بيظهر لو اخترت `2`. اكتب اسم الـ SQL login، أو دوس Enter عشان تستخدم الـ `User ID` الحالي لو موجود |
+   | `SQL login password` | بيظهر لو اخترت `2`. كلمة السر بتظهر وإنت بتكتبها، وأول ما تدوس Enter بتتحوّل لنجوم. لو ظهر `(blank = keep current)`، دوس Enter عشان تحتفظ بكلمة السر المحفوظة لنفس اسم الدخول بالضبط. في غير الحالة دي لازم تكتب كلمة السر |
    | `PFX path` | مسار `docai-dev.pfx` |
    | `PFX password` | كلمة السر. بتظهر وإنت بتكتبها، وأول ما تدوس Enter بتتحوّل لنجوم |
+
+   إعدادات الاتصال بداتابيز ISTDocAi بتتاخد من `appsettings.Local.json`، أو من `appsettings.Development.json` لو مفيش اتصال محدد في الملف المحلي. لو الإعدادات اتغيّرت، DevSetup بيحفظها في `appsettings.Local.json` بصلاحيات خاصة، والملف متجاهل في Git. لو غيّرت الدخول من SQL لـ Windows، DevSetup بيفعّل `Integrated Security` وبيشيل `User ID` و`Password`. اتصال داتابيز الكيت بيتحدد من `Web.config` بتاع الكيت.
+
+   من سطر الأوامر، `--sql-server SERVER` بيحدد السيرفر، و`--sql-user NAME` بيختار SQL login وبيحدد اسم الدخول. DevSetup هيسألك عن كلمة السر حتى مع `--yes`. مفيش اختيار لتمرير كلمة السر في سطر الأوامر.
 
    تقدر تسحب الفولدر أو الملف من File Explorer وتسيبه جوه الشاشة السودا بدل ما تكتب المسار.
 3. **لو داتابيز ISTDocAi لسه مش جاهزة، هيقف ويقولك:**

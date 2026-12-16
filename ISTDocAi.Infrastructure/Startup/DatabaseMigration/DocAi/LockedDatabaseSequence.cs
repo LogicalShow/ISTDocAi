@@ -94,10 +94,10 @@ internal sealed class LockedDatabaseSequence
             Report("database.migration_completed");
             await completeIamAsync(ct);
         }
-        catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
-        { throw new DatabaseInitializationException("DATABASE_INITIALIZATION_TIMEOUT"); }
+        catch (OperationCanceledException error) when (!stoppingToken.IsCancellationRequested)
+        { throw new DatabaseInitializationException("DATABASE_INITIALIZATION_TIMEOUT", error); }
         catch (SqlException error) when (error.Number == -2)
-        { throw new DatabaseInitializationException("DATABASE_INITIALIZATION_TIMEOUT"); }
+        { throw new DatabaseInitializationException("DATABASE_INITIALIZATION_TIMEOUT", error); }
     }
 
 }

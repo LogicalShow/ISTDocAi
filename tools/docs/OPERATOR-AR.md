@@ -72,9 +72,12 @@ c) تغيير اتصال قاعدة البيانات
 
 > **إزاي تشغّلها:** الأوامر تحت مكتوبة بـ `ISTDocAi.OperatorTool.exe`. لو بتشغّلها من الـ repo من غير publish، استبدل `ISTDocAi.OperatorTool.exe` بـ `dotnet run --project tools/src/ISTDocAi.OperatorTool --` من فولدر الـ repo (مثال: `dotnet run --project tools/src/ISTDocAi.OperatorTool -- pages status --consumer FWD-UNF`). ولو عايز exe لوحده، شوف أوامر الـ publish في [tools/README.md](../README.md).
 
-1. **مين يشغّلها؟** مشغّل IST بحساب Windows مصرح له على قاعدة DocAi. افتح Terminal عادي؛ الأداة `asInvoker` ومش محتاجة elevation. إدارة الـ logins محتاجة صلاحية مسؤول SQL، مش مسؤول Windows. شغّل `ISTDocAi.OperatorTool.exe --help` للتفاصيل. الخروج: 0 نجاح، 1 رفض، 2 إجراء مطلوب، 3 إلغاء.
+1. **مين يشغّلها؟** مشغّل IST بحساب عنده صلاحيات العملية المطلوبة على قاعدة DocAi. افتح Terminal عادي، الأداة `asInvoker` ومش محتاجة elevation. إدارة الـ logins محتاجة صلاحية مسؤول SQL. شغّل `ISTDocAi.OperatorTool.exe --help` للتفاصيل. الخروج: 0 نجاح، 1 رفض، 2 إجراء مطلوب، 3 إلغاء.
 
-2. **الاتصال:** حدّد `--sql-server SQL01 --database ISTDocAi` أو سيب الأداة تسألك. الاتصال Windows Authentication وتشفيره Mandatory. `TrustServerCertificate` افتراضيًا no؛ استخدم شهادة موثوقة، أو اختار `--trust-server-certificate` صراحةً لو مسؤول SQL طلب ده. مفيش connection strings أو مفاتيح بتتطبع.
+2. **الاتصال:** في أول عملية تحتاج SQL، أو لما تختار `c` لتغيير الاتصال، اختار `1) answer questions` (الافتراضي) أو `2) paste connection string`. في الاختيار الأول، سيب اسم SQL login فاضي عشان تستخدم حساب Windows بتاعك. التشفير الافتراضي `Mandatory` و`TrustServerCertificate` افتراضيًا `no`. استخدم شهادة موثوقة، أو اختار `--trust-server-certificate` لو مسؤول SQL طلب ده.
+   في الاختيار التاني، الصق قيمة الـ connection string في سطر واحد. كلمة السر بتظهر وقت اللصق وبتتحول لـ `********` بعد Enter. الأداة بتحتفظ بكلمة السر في الذاكرة طول الجلسة وبتستخدم إعدادات الاتصال دي في الأوامر والتقارير. بعدها بتختبر الاتصال بـ `master` وتعرض إذا كانت قاعدة البيانات موجودة. لو الاختبار فشل، اختار `1) paste again` أو `2) cancel`.
+   من سطر الأوامر، استخدم `--connection-string "Server=SQL01;Database=ISTDocAi;Integrated Security=True"` لوحده بدل خيارات SQL المنفصلة. سيب كلمة السر برّه القيمة. لو القيمة فيها `User ID`، الأداة هتطلب كلمة السر. فشل اختبار الاتصال بيطلع exit code 2. مع `--generate-sql` الأداة بتقرأ أسماء السيرفر وقاعدة البيانات من القيمة من غير اختبار اتصال أو سؤال عن كلمة السر.
+   في أي سؤال `SQL Server` أو اختيار `--sql-server`، اكتب `.` أو `localhost` للـ default instance المحلية، أو `.\NAME` لو الـ instance ليها اسم. الاسم اللي بيبدأ أو بينتهي بـ `\` بيترفض.
 
 3. **الرصيد والشحن:** الصلاحية المطلوبة `db_owner` على قاعدة DocAi.
    ```powershell
@@ -236,7 +239,7 @@ Customer reports menu: 1 date statement PDF; 2 date documents CSV; 3 priced date
 
 ## متابعة أسعار Azure — قراءة فقط
 
-الأمر `prices show [--json] --sql-server SERVER --database ISTDocAi` أو القائمة **3) IST reports → 4) Azure prices (read only)** يعرض السعر الحالي والأسعار المجدولة ومصدر السعر وآخر فحص مكتمل وآخر تغيير لكل عداد. الأداة لا تكتب أسعارًا أو سجل فحوصات، ولا تدعم `--generate-sql` لهذا الأمر.
+الأمر `prices show [--json] --sql-server SERVER --database ISTDocAi [--sql-user NAME]` أو القائمة **3) IST reports → 4) Azure prices (read only)** يعرض السعر الحالي والأسعار المجدولة ومصدر السعر وآخر فحص مكتمل وآخر تغيير لكل عداد. الأداة لا تكتب أسعارًا أو سجل فحوصات، ولا تدعم `--generate-sql` لهذا الأمر.
 
 بعد ضبط الاتصال أو تغييره، تظهر رسالة فوق القائمة الرئيسية لو آخر نتيجة Refused أو Failed، مع بداية سلسلة الفشل المستمرة. تختفي بعد نتيجة NoChange أو Updated لاحقة لنفس العداد. يظهر تحذير أيضًا لو آخر فحص مكتمل أقدم من 26 ساعة. تقرير تكلفة Azure يعرض نفس التحذيرات في الشاشة وPDF وعمود CSV باسم `priceCheckWarnings`. لا يظهر بانر لو المهمة لم تعمل بعد أو جدول السجل غير موجود أو تعذرت القراءة؛ شاشة الأسعار توضح عدم توفر السجل أو مشكلة صلاحية SELECT.
 
@@ -251,7 +254,7 @@ VALUES ('DI_CUSTOM_EXTRACT', '2099-01-01', 35.0000, 'USD', 'Manual price verifie
 
 المهمة لا تستبدل أي صف موجود. على السيرفر القديم تظهر رسالة أن سجل الفحص غير متاح لأن الخدمة لم تُحدّث بعد؛ اتبع إجراءات النشر المعتادة لتحديث الخدمة والمهاجرات.
 
-المشغّلون أو فريق IT محتاجين Windows login بصلاحية `db_owner` على قاعدة بيانات DocAi.
+لتنفيذ تغييرات يدوية على قاعدة DocAi، فريق التشغيل أو IT يقدر يستخدم حساب Windows أو SQL login بصلاحية `db_owner`.
 # نشر الأدوات
 
 افتح `ISTDocAi.sln`، وخلي `ISTDocAi.Tools` هو Startup ودوس F5 أو Ctrl+F5 لقائمة النشر بس. اختار الأداة أو All four؛ الناتج في `tools/publish/<Name>` وبيستبدل القديم، فاقفل الـ exe القديم الأول. لازم نسخة الريبو والـ .NET SDK. All four بيكمل باقي الأدوات لو واحدة فشلت وبيطبع ملخص، وبعد النشر تقدر تفتح الفولدر أو تشغل الأداة.

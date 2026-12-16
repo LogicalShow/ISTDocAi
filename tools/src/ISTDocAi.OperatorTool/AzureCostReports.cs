@@ -43,7 +43,7 @@ public static class AzureCostReports
     {
         var period = ReportPeriod.Parse(a.Required("from"), a.Required("to"), a.Required("time-zone"));
         var query = Sql(a.Get("consumer"), period);
-        var server = a.Has("sql-server") ? a.Get("sql-server") : CliPrompts.Ask(console, "SQL Server");
+        var server = a.SqlServer(console);
         var database = a.Has("database") ? a.Get("database") : CliPrompts.Ask(console, "Database", "ISTDocAi");
         SqlRunner.ValidateNames(server, database);
         var trusted = trust ?? (a.Has("trust-server-certificate") || CliPrompts.Ask(console, "TrustServerCertificate? yes/no", "no").Equals("yes", StringComparison.OrdinalIgnoreCase));

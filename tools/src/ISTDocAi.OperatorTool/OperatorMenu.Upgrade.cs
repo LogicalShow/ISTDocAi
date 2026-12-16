@@ -29,6 +29,7 @@ public sealed partial class OperatorMenu
         if (server is null) Connection();
         var folder = ReviewFolder();
         var values = new Dictionary<string, string> { ["document-type-code"] = doc, ["model-id"] = id, ["endpoint"] = endpoint, ["output"] = folder, ["sql-server"] = server!, ["database"] = database };
+        if (SqlLoginSession.User is { } user) values["sql-user"] = user;
         if (TrustServerCertificate == true) values["trust-server-certificate"] = "true";
         if (tenant.Length > 0) values["tenant"] = tenant;
         if (line.Length > 0) values["shipping-line"] = line;
@@ -95,7 +96,7 @@ public sealed partial class OperatorMenu
             if (line.Length > 0) Add("shipping-line", line);
         }
         if (apply == "2") Add("generate-sql", Required("Output folder", Path.Combine(folder, "sql")));
-        else { if (server is null) Connection(); Add("sql-server", server!); Add("database", database); if (TrustServerCertificate == true) args.Add("--trust-server-certificate"); }
+        else SqlArguments(args, false);
         // Validate the exact payload even when a test command runner replaces execution.
         ModelUpgradeSql.Generate(OperatorArguments.Parse(args.ToArray()));
         var result = await command(args.ToArray());

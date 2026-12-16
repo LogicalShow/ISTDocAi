@@ -30,6 +30,12 @@ public static class CatalogCheck
             }
             catch (Exception e) when (e is JsonException or InvalidOperationException) { return invalidResponse; }
         }
-        catch (Exception e) when (e is HttpRequestException or TaskCanceledException) { return new(false, 2, $"This server cannot reach or does not trust {baseUrl} ({e.GetType().Name}). Check service availability and certificate trust.", CatalogFailure.Unreachable); }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException) { return Unreachable(baseUrl, e.GetType().Name); }
+    }
+
+    internal static CatalogResult Unreachable(string baseUrl, string? exceptionType = null)
+    {
+        var detail = exceptionType is null ? "" : $" ({exceptionType})";
+        return new(false, 2, $"This server cannot reach or does not trust {baseUrl}{detail}. Check service availability and certificate trust.", CatalogFailure.Unreachable);
     }
 }

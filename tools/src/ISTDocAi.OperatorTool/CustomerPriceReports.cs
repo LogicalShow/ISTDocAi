@@ -92,7 +92,7 @@ public static class CustomerPriceReports
         var period = ReportPeriod.Parse(a.Required("from"), a.Required("to"), a.Required("time-zone"));
         var price = Price(a.Required("price-per-page")); var currency = Currency(a.Required("currency"));
         var query = Sql(a.Required("consumer"), period);
-        var server = a.Has("sql-server") ? a.Get("sql-server") : CliPrompts.Ask(console, "SQL Server");
+        var server = a.SqlServer(console);
         var database = a.Has("database") ? a.Get("database") : CliPrompts.Ask(console, "Database", "ISTDocAi");
         SqlRunner.ValidateNames(server, database);
         var trusted = trust ?? (a.Has("trust-server-certificate") || CliPrompts.Ask(console, "TrustServerCertificate? yes/no", "no").Equals("yes", StringComparison.OrdinalIgnoreCase));

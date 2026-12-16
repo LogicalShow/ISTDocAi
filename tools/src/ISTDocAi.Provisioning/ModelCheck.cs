@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using Microsoft.Data.SqlClient;
 
 namespace ISTDocAi.Provisioning;
 
@@ -8,11 +9,34 @@ public sealed record ActiveModel(string Id, string DocumentType, bool Classifier
 internal static class ModelCheck
 {
     /// <summary>False only when extraction cannot work: no active model, or one that is missing on Azure.</summary>
-    public static async Task<bool> Run(ServerInstall install, ServerEnvironment env, IProvisionConsole console)
+    public static async Task<bool> Run(ServerInstall install, ServerEnvironment env, IProvisionConsole console, string? adminConnection)
     {
         IReadOnlyList<ActiveModel> models; string endpoint;
-        try { models = env.ActiveModels(install); }
-        catch (Exception) { console.WriteLine("AI models: not checked: your Windows login cannot read the DocAi database."); return true; }
+        var configPath = Path.Combine(install.Folder, "appsettings.Production.json");
+        JsonNode? settings = null;
+        try
+        {
+            var connection = adminConnection;
+            if (connection is null)
+            {
+                env.Plain(configPath);
+                settings = JsonNode.Parse(env.Read(configPath));
+                connection = settings?["ConnectionStrings"]?["DefaultConnection"]?.GetValue<string>();
+                if (string.IsNullOrEmpty(connection)) throw new CliEnvironment("Installed connection string is missing.");
+            }
+            models = env.ActiveModels(connection);
+        }
+        catch (SqlException e) when (adminConnection is not null && e.Number == 18456)
+        {
+            throw new CliRefusal(ServerSetupRunner.SetupLoginRefused);
+        }
+        catch (Exception)
+        {
+            console.WriteLine(adminConnection is not null && new SqlConnectionStringBuilder(adminConnection).IntegratedSecurity
+                ? "AI models: not checked: your Windows login cannot read the DocAi database."
+                : "AI models: not checked: cannot read the DocAi database.");
+            return true;
+        }
         if (models.Count == 0)
         {
             console.WriteLine("No active AI model. Extraction cannot work.");
@@ -21,7 +45,7 @@ internal static class ModelCheck
         }
         try
         {
-            var settings = JsonNode.Parse(env.Read(Path.Combine(install.Folder, "appsettings.Production.json")));
+            settings ??= JsonNode.Parse(env.Read(configPath));
             endpoint = ServerSetupModel.Endpoint(settings?["DocAi"]?["DocumentIntelligence"]?["Endpoint"]?.GetValue<string>() ?? "");
         }
         catch (Exception) { console.WriteLine("AI models: not checked: no valid Document Intelligence endpoint in appsettings.Production.json."); return true; }

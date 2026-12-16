@@ -86,6 +86,7 @@ internal static class SetupToolMenus
             SetupFlow.Item(SetupRoute.KitPairing, () => KitCommand("pairing")),
             SetupFlow.Item(SetupRoute.KitCancel, () => KitCommand("cancel")),
             SetupFlow.Item(SetupRoute.KitExport, () => SetupMenu.ExportArguments(console, "KitSetup")),
+            SetupFlow.Item(SetupRoute.KitTrust, () => KitCommand("trust-certificate")),
             new("c", "Choose the kit folder by hand (only when IIS does not list the site)", false, ChooseFolder),
             new("9", "Show all commands", false, () => ["--help"])
         ], elevated, () => folder is null ? null : "Kit folder: " + folder + Environment.NewLine + "Pool account: " + account);

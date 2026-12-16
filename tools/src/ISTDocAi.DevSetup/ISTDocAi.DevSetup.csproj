@@ -4,4 +4,5 @@
  <ItemGroup><EmbeddedResource Include="../../sql/dev/ISTDocAi-DevSeed.sql" LogicalName="ISTDocAi.DevSetup.ISTDocAi-DevSeed.sql" /></ItemGroup>
  <ItemGroup><EmbeddedResource Include="../../sql/kit/CreateAIDocumentTables.sql" LogicalName="ISTDocAi.DevSetup.CreateAIDocumentTables.sql" /></ItemGroup>
  <ItemGroup><EmbeddedResource Include="KitSettings.xml" /></ItemGroup>
+ <ItemGroup><InternalsVisibleTo Include="ISTDocAi.Tools.Tests" /></ItemGroup>
 </Project>

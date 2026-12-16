@@ -109,8 +109,16 @@ public sealed class UnifiedDatabaseInitializer(IOptions<DatabaseOptions> options
                 : stoppingToken.IsCancellationRequested ? "DATABASE_INITIALIZATION_CANCELLED"
                 : error is OperationCanceledException || started.Elapsed.TotalSeconds >= timeoutSeconds ? "DATABASE_INITIALIZATION_TIMEOUT" : "DATABASE_INITIALIZATION_FAILED";
             gate.MarkFailed(code);
-            logger.LogError("{event} errorCode={errorCode} durationMs={durationMs} migrationId={migrationId}",
-                "database.initialization_failed", code, started.Elapsed.TotalMilliseconds, LegacySchemaAdopter.MigrationId);
+            var cause = error;
+            while ((cause is DatabaseInitializationException or AggregateException or InvalidOperationException) &&
+                cause.InnerException is { } inner)
+                cause = inner;
+            SqlException? sqlError = null;
+            for (Exception? current = error; current is not null && sqlError is null; current = current.InnerException)
+                sqlError = current as SqlException;
+            logger.LogError("{event} errorCode={errorCode} durationMs={durationMs} migrationId={migrationId} exceptionType={exceptionType} sqlError={sqlError} sqlState={sqlState}",
+                "database.initialization_failed", code, started.Elapsed.TotalMilliseconds, LegacySchemaAdopter.MigrationId,
+                cause.GetType().Name, sqlError?.Number, sqlError?.State);
             return false;
         }
     }

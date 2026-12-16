@@ -9,7 +9,7 @@ using Microsoft.Data.SqlClient;
 
 namespace ISTDocAi.DevSetup;
 
-public sealed record SetupOptions(string? ISTDocAi, string? Kit, bool Yes, bool Rotate, bool SkipAzure, bool Help, string? ProtectedFile, string? SqlServer, string? BackupDirectory, string? ExportSql = null)
+public sealed record SetupOptions(string? ISTDocAi, string? Kit, bool Yes, bool Rotate, bool SkipAzure, bool Help, string? ProtectedFile, string? SqlServer, string? BackupDirectory, string? ExportSql = null, string? SqlUser = null)
 {
     public static SetupOptions Parse(string[] args)
     {
@@ -20,11 +20,13 @@ public sealed record SetupOptions(string? ISTDocAi, string? Kit, bool Yes, bool 
             var arg=args[i];
             if (new[]{"--yes","--rotate","--skip-azure","--help"}.Contains(arg))
             { if (!flags.Add(arg)) throw new CliRefusal("Duplicate option."); }
-            else if (new[]{"--istdocai","--kit","--protected-file","--sql-server","--backup-directory","--export-sql"}.Contains(arg) && i+1<args.Length && !args[i+1].StartsWith("--",StringComparison.Ordinal))
+            else if (new[]{"--istdocai","--kit","--protected-file","--sql-server","--sql-user","--backup-directory","--export-sql"}.Contains(arg) && i+1<args.Length && !args[i+1].StartsWith("--",StringComparison.Ordinal))
             { if (!values.TryAdd(arg,args[++i])) throw new CliRefusal("Duplicate option."); }
             else throw new CliRefusal("Unknown or incomplete option. Run --help.");
         }
-        return new(values.GetValueOrDefault("--istdocai"),values.GetValueOrDefault("--kit"),flags.Contains("--yes"),flags.Contains("--rotate"),flags.Contains("--skip-azure"),flags.Contains("--help"),values.GetValueOrDefault("--protected-file"),values.GetValueOrDefault("--sql-server"),values.GetValueOrDefault("--backup-directory"),values.GetValueOrDefault("--export-sql"));
+        var sqlUser = values.TryGetValue("--sql-user", out var user) ? ServerSetupModel.SqlLoginName(user) : null;
+        var sqlServer = values.TryGetValue("--sql-server", out var server) ? SqlNames.SqlServerName(server) : null;
+        return new(values.GetValueOrDefault("--istdocai"),values.GetValueOrDefault("--kit"),flags.Contains("--yes"),flags.Contains("--rotate"),flags.Contains("--skip-azure"),flags.Contains("--help"),values.GetValueOrDefault("--protected-file"),sqlServer,values.GetValueOrDefault("--backup-directory"),values.GetValueOrDefault("--export-sql"), sqlUser);
     }
 }
 
@@ -47,7 +49,10 @@ public static class DevSetupRunner
         --export-sql FOLDER exports both embedded SQL files without running setup. DevSetup still requests administrator elevation.
         Close the kit solution in Visual Studio first. Run as administrator.
         --yes skips final confirmation only. --rotate explicitly replaces inconsistent credentials.
-        Advanced disposable-test overrides: --protected-file PATH --sql-server SERVER --backup-directory FOLDER
+        --sql-server SERVER supplies the SQL Server name.
+        --sql-user NAME selects SQL login for the ISTDocAi database and supplies the login name.
+        The SQL password is always asked, even with --yes (visible while you type, stars after Enter). Press Enter to keep a saved password for the same login.
+        Advanced disposable-test overrides: --protected-file PATH --backup-directory FOLDER
         Exit: 0 success; 1 invalid/refused; 2 environment/action needed; 3 cancelled.
         """;
     private sealed class SessionFolders
@@ -271,9 +276,15 @@ public static class DevSetupRunner
         var localPath=Path.Combine(serverFolder,"appsettings.Local.json"); var local=ReadJson(localPath);
         var development=ReadJson(Path.Combine(serverFolder,"appsettings.Development.json"));
         var connectionText=local["ConnectionStrings"]?["DefaultConnection"]?.GetValue<string>()??development["ConnectionStrings"]?["DefaultConnection"]?.GetValue<string>()??throw new CliRefusal("DefaultConnection is missing.");
-        var builder=new SqlConnectionStringBuilder(connectionText);
-        var selected=options.SqlServer??CliPrompts.Ask(console,"SQL Server",builder.DataSource);
-        if(selected!=builder.DataSource) { builder.DataSource=selected; Merge(local,["ConnectionStrings","DefaultConnection"],JsonValue.Create(builder.ConnectionString)!); SaveJson(localPath,local,env.Account); }
+        var builder = new SqlConnectionStringBuilder(connectionText);
+        var originalConnection = builder.ConnectionString;
+        ConfigureDatabaseLogin(builder, options, console);
+        var selectedConnection = builder.ConnectionString;
+        if (selectedConnection != originalConnection)
+        {
+            Merge(local, ["ConnectionStrings", "DefaultConnection"], JsonValue.Create(selectedConnection)!);
+            SaveJson(localPath, local, env.Account);
+        }
         if(options.SkipAzure) console.WriteLine("ACTION NEEDED: Azure identity skipped."); else await Azure(localPath,local,env,console);
         if(env.Process("dotnet","dev-certs","https","--check","--trust").Code!=0 && env.Process("dotnet","dev-certs","https","--trust").Code!=0)
             throw new CliEnvironment("Trust the HTTPS development certificate, then rerun.");
@@ -288,9 +299,10 @@ public static class DevSetupRunner
         var userXml=File.ReadAllText(userPath); var port=KitPort(userXml);
         if(port!=44324||!IisDiscovery.Xml(userXml).Descendants().Any(e=>e.Name.LocalName=="IISExpressSSLPort")) console.WriteLine("ACTION NEEDED: Kit SSL port differs or is missing; callback uses port "+port+".");
         var callback=$"https://localhost:{port}/api/DocAi/Webhook";
-        using var connection=env.Connection(builder.ConnectionString);
+        using var connection=env.Connection(selectedConnection);
         try { await connection.OpenAsync(); }
         catch(SqlException e) when(e.Number==4060) { return MissingDatabase(console,options); }
+        catch(SqlException e) when(e.Number==18456) { throw new CliRefusal("SQL Server refused the ISTDocAi database login or its password. Rerun DevSetup and check the login."); }
         catch(SqlException e) when(e.Number is <50000 or >51999) { throw new CliEnvironment($"Cannot connect to SQL Server '{builder.DataSource}'. Check the server name and that SQL Server is running, then rerun."); }
         using(var readiness=connection.CreateCommand())
         {
@@ -329,20 +341,64 @@ public static class DevSetupRunner
             kitSecrets.Save(secretPath,KitSecretsFile.CreateAcl(env.Account),options.BackupDirectory);
             console.WriteLine("DONE kit credentials");
         } else console.WriteLine("OK credentials unchanged");
-        var web=IisDiscovery.Xml(File.ReadAllText(Path.Combine(kit,"Web.config")));
-        var companyText=(string?)web.Root?.Element("connectionStrings")?.Elements("add").SingleOrDefault(e=>string.Equals((string?)e.Attribute("name"),"ConnectionString",StringComparison.OrdinalIgnoreCase))?.Attribute("connectionString")??throw new CliRefusal("Kit company ConnectionString is missing.");
-        using var company=env.Connection(companyText);
-        try { await company.OpenAsync(); }
-        catch(SqlException e) when(e.Number is <50000 or >51999) { throw new CliEnvironment("Cannot connect to the kit company database from Web.config. Check the server name and that SQL Server is running, then rerun."); }
-        using(var command=company.CreateCommand())
-        { command.CommandTimeout=120; command.CommandText=SqlText("CreateAIDocumentTables.sql"); await command.ExecuteNonQueryAsync(); }
-        var result=CompanyIdentityCheck.Query(company.ConnectionString,"FWD");
-        var decision=CompanyIdentityCheck.Decide(result,"FWD","UNF");
+        var decision = await ConfigureCompany(File.ReadAllText(Path.Combine(kit, "Web.config")), env);
         if(!decision.Allowed) throw new CliRefusal(decision.Message);
         console.WriteLine("OK "+decision.Message);
         SetupFlow.Show(console,options.SkipAzure?SetupOutcome.DevWithoutAzure:SetupOutcome.DevComplete);
         return options.SkipAzure?2:0;
     }
+    private static void ConfigureDatabaseLogin(SqlConnectionStringBuilder builder, SetupOptions options, IProvisionConsole console)
+    {
+        var server = SqlNames.SqlServerName(options.SqlServer ?? CliPrompts.Ask(console, "SQL Server", builder.DataSource));
+        if (server != builder.DataSource) builder.DataSource = server;
+        var currentSqlLogin = !builder.IntegratedSecurity && builder.UserID.Length > 0;
+        var mode = options.SqlUser is not null ? "2" :
+            CliPrompts.Ask(console, "ISTDocAi database login: 1) Windows 2) SQL login", currentSqlLogin ? "2" : "1");
+
+        if (mode == "1")
+        {
+            if (currentSqlLogin)
+            {
+                builder.IntegratedSecurity = true;
+                builder.Remove("User ID");
+                builder.Remove("Password");
+                builder.Remove("Authentication");
+            }
+            return;
+        }
+        if (mode != "2") throw new CliRefusal("Choose 1 for Windows or 2 for SQL login.");
+
+        var login = ServerSetupModel.SqlLoginName(options.SqlUser ??
+            CliPrompts.Ask(console, "SQL login name", builder.UserID.Length > 0 ? builder.UserID : null));
+        var canKeepPassword = string.Equals(login, builder.UserID, StringComparison.Ordinal) && builder.Password.Length > 0;
+        var password = CliPrompts.Password(console,
+            canKeepPassword ? "SQL login password (blank = keep current)" : "SQL login password");
+        if (password.Length == 0)
+        {
+            if (!canKeepPassword) throw new CliRefusal("SQL login password is required.");
+            password = builder.Password;
+        }
+
+        if (builder.Authentication is not (SqlAuthenticationMethod.NotSpecified or SqlAuthenticationMethod.SqlPassword))
+            builder.Remove("Authentication");
+        if (builder.IntegratedSecurity) builder.IntegratedSecurity = false;
+        builder.UserID = login;
+        builder.Password = password;
+        builder.PersistSecurityInfo = false;
+    }
+
+    internal static async Task<IdentityDecision> ConfigureCompany(string webConfig, SetupEnvironment env)
+    {
+        var entry = IisDiscovery.Xml(webConfig).Root?.Element("connectionStrings")?.Elements("add")
+            .SingleOrDefault(e => string.Equals((string?)e.Attribute("name"), "ConnectionString", StringComparison.OrdinalIgnoreCase));
+        var companyText = (string?)entry?.Attribute("connectionString") ?? throw new CliRefusal("Kit company ConnectionString is missing.");
+        using var company = env.Connection(companyText);
+        await env.ApplyCompanySchema(company, SqlText("CreateAIDocumentTables.sql"));
+        // SqlClient can hide the password on the opened connection.
+        var identity = env.QueryCompanyIdentity(CompanyIdentityCheck.AdjustConnectionString(companyText), "FWD");
+        return CompanyIdentityCheck.Decide(identity, "FWD", "UNF");
+    }
+
     public static string SeedMessage(bool changed, bool openingAdded) => openingAdded ? "DONE development seed (opening pages added)" : changed ? "DONE development seed" : "OK development seed already applied";
     private static int MissingDatabase(IProvisionConsole console,SetupOptions options,string reason="The ISTDocAi database does not exist yet or is not migrated.")
     {

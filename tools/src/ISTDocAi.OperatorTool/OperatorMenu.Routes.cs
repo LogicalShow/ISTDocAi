@@ -32,8 +32,12 @@ public sealed partial class OperatorMenu
             report = await ReadCycles();
         }
         catch (CliCancelled) { throw; }
+        catch (CliRefusal) { throw; }
         // Business refusals from the cycles statement (e.g. 50018 consumer not found) are safe and final; do not offer manual entry.
-        catch (Microsoft.Data.SqlClient.SqlException e) when (e.Number is >= 50000 and <= 51999) { throw new ArgumentException(e.Message); }
+        catch (Microsoft.Data.SqlClient.SqlException e) when (e.Number is >= 50000 and <= 51999)
+        {
+            throw new CliRefusal(SqlLoginSession.IsPasted ? $"SQL operation failed (SQL error {e.Number}). Check permissions and deployment." : e.Message);
+        }
         catch (Exception)
         {
             console.WriteLine("Could not read top-ups. Enter the grant id manually (or prelude for documents).");
@@ -108,6 +112,7 @@ public sealed partial class OperatorMenu
         }
         if (server is null) Connection();
         args.AddRange(["--sql-server", server!, "--database", database]);
+        if (SqlLoginSession.User is { } user) args.AddRange(["--sql-user", user]);
         if (TrustServerCertificate == true) args.Add("--trust-server-certificate");
     }
 

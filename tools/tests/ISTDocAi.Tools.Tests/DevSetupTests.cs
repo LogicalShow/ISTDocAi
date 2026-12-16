@@ -347,5 +347,6 @@ public sealed class DevSetupSqlTests : GuardedToolTests
         public ConsoleKeyInfo ReadKey()=>throw new AssertionException("No secret prompt expected");
         public void Write(string text) { }
         public void WriteLine(string text)=>Lines.Add(text);
+        public void ReplaceInput(int echoedLength, string replacement) => Lines.Add(replacement);
     }
 }

@@ -10,6 +10,7 @@ public sealed record PrepareRequest(string ProductCode, string TenantCode, strin
 
 public sealed class KitSecretsFile
 {
+    private const string TrustedCertificateKey = "DocAiProvision:TrustedCertificate";
     private readonly XDocument document;
     private byte[]? savedFingerprint;
     private KitSecretsFile(XDocument document)
@@ -54,6 +55,17 @@ public sealed class KitSecretsFile
         else node.SetAttributeValue("value", value);
     }
 
+    internal string? TrustedCertificate => Get(TrustedCertificateKey);
+    internal void SetTrustedCertificate(string? thumbprint)
+    {
+        if (thumbprint is not null) Set(TrustedCertificateKey, thumbprint);
+        else document.Root!.Elements("add").Where(x => IsTrustedCertificateKey((string)x.Attribute("key")!)).Remove();
+    }
+
+    // A certificate trusted machine-wide remains removable after cancelling a prepared setup.
+    private static bool IsTrustedCertificateKey(string key) => key.Equals(TrustedCertificateKey, StringComparison.OrdinalIgnoreCase);
+    private static bool IsSetupKey(string key) => key.StartsWith("DocAiProvision:", StringComparison.OrdinalIgnoreCase) && !IsTrustedCertificateKey(key);
+
     public PairingData Prepare(PrepareRequest request, DateTimeOffset createdUtc)
     {
         var code = Codes.ConsumerCode(request.ProductCode, request.TenantCode);
@@ -66,7 +78,7 @@ public sealed class KitSecretsFile
         };
         if (Get("DocAiProvision:SetupId") is null)
         {
-            if (Get("DocAi:ApiKey") is not null || !string.IsNullOrEmpty(Get("DocAi:WebhookSecret1")) || !string.IsNullOrEmpty(Get("DocAi:WebhookSecret2")) || document.Root!.Elements("add").Any(x => ((string)x.Attribute("key")!).StartsWith("DocAiProvision:", StringComparison.OrdinalIgnoreCase)))
+            if (Get("DocAi:ApiKey") is not null || !string.IsNullOrEmpty(Get("DocAi:WebhookSecret1")) || !string.IsNullOrEmpty(Get("DocAi:WebhookSecret2")) || document.Root!.Elements("add").Any(x => IsSetupKey((string)x.Attribute("key")!)))
                 throw new InvalidOperationException("Legacy or incomplete kit provisioning metadata; prepare refused.");
             if (createdUtc == default || createdUtc.Offset != TimeSpan.Zero) throw new ArgumentException("Invalid CreatedUtc.");
             Set("DocAiProvision:SetupId", Credentials.NewSetupId().ToString("D"));
@@ -117,7 +129,7 @@ public sealed class KitSecretsFile
         document.Root!.Elements("add").Where(x =>
         {
             var key = (string)x.Attribute("key")!;
-            return key.StartsWith("DocAiProvision:", StringComparison.OrdinalIgnoreCase) ||
+            return IsSetupKey(key) ||
                 new[] { "DocAi:ApiKey", "DocAi:WebhookSecret1", "DocAi:WebhookSecret2" }.Contains(key, StringComparer.OrdinalIgnoreCase);
         }).Remove();
         Set("DocAi:Enabled", "false");
@@ -130,7 +142,12 @@ public sealed class KitSecretsFile
     }
 
     public string ToXml() => document.ToString();
-    public void Save(string path, FileSecurity acl, string? backupDirectory = null)
+    public void Save(string path, FileSecurity acl, string? backupDirectory = null) =>
+        Save(path, acl, backupDirectory, backupExisting: true);
+
+    internal void SaveCertificate(string path, FileSecurity acl) => Save(path, acl, null, backupExisting: false);
+
+    private void Save(string path, FileSecurity acl, string? backupDirectory, bool backupExisting)
     {
         try
         {
@@ -141,7 +158,7 @@ public sealed class KitSecretsFile
             {
                 if (savedFingerprint is null || !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(savedFingerprint, Fingerprint(File.ReadAllText(path))))
                     throw new InvalidOperationException("Kit secrets changed since load; reload before saving.");
-                BackupPrivateFile(path, backupDirectory);
+                if (backupExisting) BackupPrivateFile(path, backupDirectory);
             }
             else if (savedFingerprint is not null) throw new InvalidOperationException("Kit secrets removed since load; reload before saving.");
             var xml = ToXml();

@@ -58,6 +58,7 @@ public sealed class AzureTests
         public List<string> Lines { get; } = [];
         public void Write(string text) { }
         public void WriteLine(string text) => Lines.Add(text);
+        public void ReplaceInput(int echoedLength, string replacement) => Lines.Add(replacement);
     }
     private static HttpResponseMessage Reply(JsonNode? body = null, HttpStatusCode code = HttpStatusCode.OK) => new(code) { Content = new StringContent(body?.ToJsonString() ?? "") };
     private static JsonObject App(JsonArray keys) => new() { ["id"] = ObjectId, ["appId"] = Client, ["displayName"] = "docai-dev-onprem", ["keyCredentials"] = keys };

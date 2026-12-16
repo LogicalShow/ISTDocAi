@@ -15,11 +15,18 @@ public sealed record OperatorArguments(string Command, string Action, Dictionary
 {
     public string Get(string name, string fallback = "") => Values.GetValueOrDefault(name, fallback);
     public bool Has(string name) => Values.ContainsKey(name);
+    internal string SqlServer(IProvisionConsole console, bool interactive = true) =>
+        SqlNames.SqlServerName(Has("sql-server") ? Get("sql-server") : interactive ? CliPrompts.Ask(console, "SQL Server") : throw new ArgumentException("--sql-server required with redirected input."));
     public string Required(string name) => Get(name).Length > 0 ? Get(name) : throw new ArgumentException("--" + name + " is required.");
     public long Long(string name, long fallback = 0) => !Has(name) ? fallback : long.TryParse(Get(name), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value) ? value : throw new ArgumentException("Invalid --" + name);
     public int Int(string name, int fallback = 0) => checked((int)Long(name, fallback));
     public decimal Decimal(string name, decimal fallback) => !Has(name) ? fallback : decimal.TryParse(Get(name), NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value) && value is >= 0 and <= 1 ? value : throw new ArgumentException("--" + name + " must be between 0 and 1.");
-    public static OperatorArguments Parse(string[] args)
+    internal ServerConnectionString? PastedConnection { get; private init; }
+    internal static void ValidatePastedDatabase(string database) => SqlRunner.ValidateNames(".", database);
+
+    public static OperatorArguments Parse(string[] args) => Parse(args, null);
+
+    internal static OperatorArguments Parse(string[] args, IProvisionConsole? console)
     {
         if (args.Length == 0 || args is ["--help"] or ["-h"] or ["--export-sql", "--help" or "-h"]) return new("help", "", []);
         if (args is ["--export-sql", var folder] && !folder.StartsWith("--", StringComparison.Ordinal)) return new("export", "", new() { ["export-sql"] = folder });
@@ -46,6 +53,7 @@ public sealed record OperatorArguments(string Command, string Action, Dictionary
             "models" when action == "register-set" => common.Concat(new[] { "bl-model-id", "bl-test-field-accuracy", "bl-minimum-accuracy", "bl-min-field-confidence", "bl-mapping-file", "manifest-model-id", "manifest-test-field-accuracy", "manifest-min-field-confidence", "manifest-mapping-file", "classifier-model-id", "classifier-test-field-accuracy", "classifier-min-confidence", "router-minimum-accuracy", "bill-class-name", "manifest-class-name", "other-class-name", "bill-shipping-line" }).ToArray(),
             _ => throw new ArgumentException("Unknown command. Run --help.")
         };
+        if (allowed.Contains("sql-server")) allowed = [.. allowed, "sql-user", "connection-string"];
         string[] flags = ["trust-server-certificate", "json", "force", "allow-debt", "confirm-blocked", "documents"];
         var values = new Dictionary<string, string>();
         for (var i = start; i < args.Length; i++)
@@ -59,7 +67,26 @@ public sealed record OperatorArguments(string Command, string Action, Dictionary
             }
             if (!values.TryAdd(name, value)) throw new ArgumentException("Duplicate --" + name);
         }
-        var result = new OperatorArguments(command, action, values);
+        ServerConnectionString? pasted = null;
+        if (values.Remove("connection-string", out var connection))
+        {
+            if (new[] { "sql-server", "database", "sql-user", "trust-server-certificate" }.Any(values.ContainsKey))
+                throw new CliRefusal("Use --connection-string or the separate SQL options, not both.");
+
+            pasted = ServerConnectionString.Parse(connection, fromCommandLine: true, console: console,
+                validateDatabase: ValidatePastedDatabase, serverSetup: false, requireAuthentication: !values.ContainsKey("generate-sql"));
+            SqlRunner.ValidateNames(pasted.Server, pasted.Database);
+            values["sql-server"] = pasted.Server;
+            values["database"] = pasted.Database;
+            if (!values.ContainsKey("generate-sql"))
+            {
+                if (pasted.SqlLogin is { } user) values["sql-user"] = user;
+                if (pasted.TrustServerCertificate) values["trust-server-certificate"] = "true";
+            }
+        }
+        var result = new OperatorArguments(command, action, values) { PastedConnection = pasted };
+        if (values.TryGetValue("sql-server", out var server)) values["sql-server"] = SqlNames.SqlServerName(server);
+        if (result.Has("sql-user")) ServerSetupModel.SqlLoginName(result.Get("sql-user"));
         if (result.Has("audience") && result.Get("audience") is not ("ist" or "customer")) throw new ArgumentException("Audience must be ist or customer.");
         if (result.Has("force") && !result.Has("csv") && !result.Has("pdf")) throw new ArgumentException("Force requires an output file.");
         if (result.Has("generate-sql") && new[] { "json", "csv", "pdf", "force" }.Any(result.Has)) throw new ArgumentException("SQL generation cannot be combined with report output.");
@@ -126,9 +153,9 @@ public static class OperatorCli
     internal const string MappingUpgradeHint = "To change field mapping, copy the model in Azure under a new model ID and use 2) Upgrade a model (guided).";
 
     public const string Help = OperatorMenu.Purpose + "\n" + OperatorMenu.Steps + "\n\n" + """
-        ISTDocAi.OperatorTool.exe - Windows authentication, asInvoker
+        ISTDocAi.OperatorTool.exe - Windows authentication by default, asInvoker
         report customer-price --consumer CODE --from YYYY-MM-DD --to YYYY-MM-DD --time-zone egypt|saudi --price-per-page AMOUNT --currency EGP|USD|SAR [--pdf FILE | --csv FILE | --json] [--company-name NAME] [--force]
-        prices show [--json] [--sql-server SERVER] [--database ISTDocAi] [--trust-server-certificate] (read only; no --generate-sql)
+        prices show [--json] (read only; no --generate-sql)
         report azure-cost --from YYYY-MM-DD --to YYYY-MM-DD --time-zone egypt|saudi [--consumer CODE] [--pdf FILE | --csv FILE | --json] [--force]
         pages statement --consumer CODE --from YYYY-MM-DD --to YYYY-MM-DD --time-zone egypt|saudi [--pdf FILE | --json] [--company-name NAME] [--force]
         pages documents-by-date --consumer CODE --from YYYY-MM-DD --to YYYY-MM-DD --time-zone egypt|saudi [--csv FILE | --json] [--force]
@@ -158,29 +185,60 @@ public static class OperatorCli
         models upgrade-classifier --model-id NEW --test-accuracy N --min-confidence N --expected-snapshot TOKEN
           --bill-class-name NAME --manifest-class-name NAME --other-class-name NAME [--bill-shipping-line LINE] [--router-minimum-accuracy N] [--evidence TEXT]
         models mapping --model-id ID --document-type-code BL|MANIFEST [--mapping-file JSON] (permanent once added; changes need a new model ID and guided upgrade)
-        SQL commands: [--sql-server SERVER] [--database ISTDocAi] [--trust-server-certificate]
-          [--generate-sql FOLDER] (no connection; existing files are refused)
+        SQL commands: [--sql-server SERVER] [--database ISTDocAi] [--sql-user NAME] [--trust-server-certificate]
+          Alternatively use --connection-string "Server=SERVER;Database=ISTDocAi;Integrated Security=True".
+          Supply --connection-string without a password and by itself for the SQL options.
+          The tool asks for the SQL login password and tests a pasted connection against master.
+          Windows authentication is the default.
+          [--generate-sql FOLDER] (no connection or password prompt; existing files are refused)
         --export-sql FOLDER (unchanged operator templates; refuses overwrite)
         Enter yes only after reviewing preview/summary. Exit: 0 OK, 1 refused, 2 action needed, 3 cancelled.
         """;
-    public static Task<int> Run(string[] args, IProvisionConsole console, Func<string[], Task<int>>? command = null)
+    public static Task<int> Run(string[] args, IProvisionConsole console, Func<string[], Task<int>>? command = null) =>
+        Run(args, console, SqlConnectionTest.Open, command);
+
+    internal static Task<int> Run(string[] args, IProvisionConsole console, Func<string, string, bool> probe, Func<string[], Task<int>>? command = null)
     {
-        if (!OperatorMenu.ShouldStart(args, console)) return RunCommand(args, console);
-        var menu = new OperatorMenu(console);
-        return menu.Run(command ?? (values => RunCommand(values, console, menu.TrustServerCertificate, reportGeneratedFiles: true)));
+        if (!OperatorMenu.ShouldStart(args, console)) return RunCommand(args, console, probe);
+        var menu = new OperatorMenu(console) { SqlProbe = probe };
+        return menu.Run(command ?? (values => RunCommand(values, console, probe, menu.TrustServerCertificate, reportGeneratedFiles: true)));
     }
-    private static async Task<int> RunCommand(string[] args, IProvisionConsole console, bool? trustServerCertificate = null, bool reportGeneratedFiles = false)
+    private static async Task<int> RunCommand(string[] args, IProvisionConsole console, Func<string, string, bool> probe,
+        bool? trustServerCertificate = null, bool reportGeneratedFiles = false)
     {
         if (args.FirstOrDefault() == "azure") return await AzureCli.Run(args, console, AzureInfra.Execute);
         OperatorArguments? parsed = null;
-        try { parsed = OperatorArguments.Parse(args); return await Execute(parsed, console, trustServerCertificate, reportGeneratedFiles); }
+        var previousSession = SqlLoginSession.Current;
+        try
+        {
+            parsed = OperatorArguments.Parse(args, console);
+            if (parsed.PastedConnection is { } pasted && !parsed.Has("generate-sql"))
+            {
+                var failure = SqlLoginSession.TestAndSelect(pasted, console, probe);
+                if (failure is not null) throw new ActionNeededException(failure);
+                trustServerCertificate = pasted.TrustServerCertificate;
+            }
+            return await Execute(parsed, console, trustServerCertificate, reportGeneratedFiles);
+        }
         catch (CliCancelled) { console.WriteLine("CANCELLED: No further action taken."); return 3; }
+        catch (CliRefusal e) { console.WriteLine("REFUSED: " + e.Message); return 1; }
         catch (ActionNeededException e) { console.WriteLine("ACTION NEEDED: " + e.Message); return 2; }
-        catch (SqlException e) { WriteSqlRefusal(console, parsed, e.Number, e.Message); return 1; }
+        catch (SqlException e)
+        {
+            if (SqlLoginSession.IsPasted)
+                console.WriteLine($"REFUSED: SQL operation failed (SQL error {e.Number}). Check permissions and deployment.");
+            else
+                WriteSqlRefusal(console, parsed, e.Number, e.Message);
+            return 1;
+        }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException or JsonException or OverflowException)
         {
             // File/XML/JSON/HTTP exceptions can contain secrets or untrusted response contents.
             console.WriteLine("REFUSED: " + (e is ArgumentException or InvalidOperationException ? e.Message : "Invalid input or file operation failed; details suppressed.")); return 1;
+        }
+        finally
+        {
+            if (parsed?.PastedConnection is not null) SqlLoginSession.Current = previousSession;
         }
     }
     internal static void WriteSqlRefusal(IProvisionConsole console, OperatorArguments? args, int number, string message)
@@ -197,8 +255,9 @@ public static class OperatorCli
         {
             WriteFiles(a.Required("export-sql"), new() { ["TopUp-Pages.sql"] = SqlResources.Bytes("TopUp-Pages.sql"), ["Reverse-TopUp.sql"] = SqlResources.Bytes("Reverse-TopUp.sql") }); return 0;
         }
-        if (a.Command == "models" && a.Action is ("inspect" or "draft")) return await ModelReviewCli.Run(a, c);
         if (a.Command == "models" && a.Action == "check") return ModelCheck.Run(a, c);
+        if (a.Has("sql-user") && !a.Has("generate-sql")) SqlLoginSession.Select(a.Get("sql-user"), c, reuse: true);
+        if (a.Command == "models" && a.Action is ("inspect" or "draft")) return await ModelReviewCli.Run(a, c);
         CheckOutput(a);
         if (a.Command == "report" && a.Action == "customer-price") return await CustomerPriceReports.Run(a, c, trustServerCertificate);
         if (a.Command == "prices") return await AzurePriceStatus.Run(a, c, trustServerCertificate);
@@ -223,9 +282,9 @@ public static class OperatorCli
             }
             return 0;
         }
-        var server = a.Has("sql-server") ? a.Get("sql-server") : CliPrompts.Ask(c, "SQL Server");
+        var server = a.SqlServer(c);
         if (!a.Has("database")) database = CliPrompts.Ask(c, "Database", "ISTDocAi");
-        if (string.IsNullOrWhiteSpace(server) || string.IsNullOrWhiteSpace(database)) throw new ArgumentException("SQL Server and database required.");
+        if (string.IsNullOrWhiteSpace(database)) throw new ArgumentException("SQL Server and database required.");
         SqlRunner.ValidateNames(server, database);
         var trust = trustServerCertificate ?? (a.Has("trust-server-certificate") || CliPrompts.Ask(c, "TrustServerCertificate? yes/no", "no").Equals("yes", StringComparison.OrdinalIgnoreCase));
         await using var sql = new SqlRunner(server, database, trust);

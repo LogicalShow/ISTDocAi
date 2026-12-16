@@ -185,6 +185,11 @@ public sealed class OperatorPureTests
         public StringBuilder Output { get; } = new();
         public string? ReadLine() => throw new InvalidOperationException("Unexpected prompt."); public ConsoleKeyInfo ReadKey() => throw new NotSupportedException();
         public void Write(string text) => Output.Append(text); public void WriteLine(string text) => Output.AppendLine(text);
+        public void ReplaceInput(int echoedLength, string replacement)
+        {
+            Output.Length -= echoedLength;
+            Output.Append(replacement);
+        }
     }
 }
 

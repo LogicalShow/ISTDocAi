@@ -11,7 +11,7 @@ using Microsoft.Data.SqlClient;
 namespace ISTDocAi.Provisioning;
 
 public sealed record SetupProcess(int Code, string Output);
-public sealed record TlsCertificate(string Subject, DateTimeOffset Expires, string Thumbprint);
+public sealed record TlsCertificate(string Subject, DateTimeOffset Expires, string Thumbprint, bool MachineTrusted, string Names, bool Development);
 public class ServerEnvironment
 {
     public virtual string StateRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "ISTDocAi");
@@ -33,6 +33,13 @@ public class ServerEnvironment
             File.Replace(staging, path, null);
         }
         finally { if (File.Exists(staging)) File.Delete(staging); }
+    }
+    public virtual void WriteProtectedConfiguration(string path, byte[] bytes, string account)
+    {
+        Plain(path);
+        // The staging file is created with the same restricted ACL in the same folder and is deleted on failure,
+        // so the password never sits in a readable file and an interrupted write never leaves partial JSON.
+        PrivateFiles.AtomicWrite(path, bytes, (FileSecurity)PrivateFiles.WebhookAcl(account, false));
     }
     public virtual void Write(string path, string content)
     {
@@ -155,12 +162,12 @@ public class ServerEnvironment
             objects.Clear();
         }
     }
-    public virtual bool? LoginDbCreator(ServerInstall i)
+    public virtual bool? LoginDbCreator(string connectionString, string login)
     {
-        using var connection = new SqlConnection(ServerSetupModel.Connection(i, "master")); connection.Open();
+        using var connection = new SqlConnection(connectionString); connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT CASE WHEN SUSER_ID(@name) IS NULL THEN CASE WHEN HAS_PERMS_BY_NAME(NULL, 'SERVER', 'VIEW ANY DEFINITION')=1 THEN 0 ELSE NULL END ELSE IS_SRVROLEMEMBER('dbcreator', @name) END";
-        command.Parameters.AddWithValue("@name", i.Account);
+        command.Parameters.AddWithValue("@name", login);
         var result = command.ExecuteScalar();
         return result is null or DBNull ? null : Convert.ToInt32(result) == 1;
     }
@@ -206,9 +213,21 @@ public class ServerEnvironment
         {
             using (c) if (c.HasPrivateKey && c.NotBefore <= DateTime.Now && c.NotAfter > DateTime.Now &&
                 c.Extensions.OfType<X509EnhancedKeyUsageExtension>().Any(e => e.EnhancedKeyUsages.Cast<Oid>().Any(o => o.Value == "1.3.6.1.5.5.7.3.1")))
-                result.Add(new(c.Subject, c.NotAfter, c.Thumbprint));
+            {
+                using var chain = HttpsTrustProbe.MachineChain();
+                var san = c.Extensions["2.5.29.17"];
+                var names = san is null ? c.GetNameInfo(X509NameType.DnsName, forIssuer: false) :
+                    string.Join(", ", new X509SubjectAlternativeNameExtension(san.RawData, san.Critical).EnumerateDnsNames());
+                result.Add(new(c.Subject, c.NotAfter, c.Thumbprint, chain.Build(c), names, IsDevelopmentHttpsCertificate(c)));
+            }
         }
         return result;
+    }
+    internal static bool IsDevelopmentHttpsCertificate(X509Certificate2 certificate)
+    {
+        if (certificate.FriendlyName is "IIS Express Development Certificate" or "ASP.NET Core HTTPS development certificate") return true;
+        return certificate.Subject.Equals("CN=localhost", StringComparison.OrdinalIgnoreCase) &&
+            HttpsTrustProbe.IsSelfSigned(certificate);
     }
     public virtual string ValidatePfx(string path, string password)
     {
@@ -276,15 +295,15 @@ public class ServerEnvironment
         if (modify) acl.SetAccessRule(new FileSystemAccessRule(account, FileSystemRights.Modify, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
         new DirectoryInfo(folder).SetAccessControl(acl);
     }
-    public virtual bool LoginExists(ServerInstall i)
+    public virtual bool LoginExists(string connectionString, string login)
     {
-        using var connection = new SqlConnection(ServerSetupModel.Connection(i, "master")); connection.Open();
-        using var command = connection.CreateCommand(); command.CommandText = "SELECT COUNT(*) FROM sys.server_principals WHERE name=@name"; command.Parameters.AddWithValue("@name", i.Account);
+        using var connection = new SqlConnection(connectionString); connection.Open();
+        using var command = connection.CreateCommand(); command.CommandText = "SELECT COUNT(*) FROM sys.server_principals WHERE name=@name"; command.Parameters.AddWithValue("@name", login);
         return Convert.ToInt32(command.ExecuteScalar()) != 0;
     }
-    public virtual IReadOnlyList<ActiveModel> ActiveModels(ServerInstall i)
+    public virtual IReadOnlyList<ActiveModel> ActiveModels(string connectionString)
     {
-        using var connection = new SqlConnection(ServerSetupModel.Connection(i)); connection.Open();
+        using var connection = new SqlConnection(connectionString); connection.Open();
         using var command = connection.CreateCommand(); command.CommandText = "SELECT ModelId, DocumentTypeCode, Kind FROM dbo.ModelRegistry WHERE Status='Active' ORDER BY Kind DESC, DocumentTypeCode, ModelId";
         using var reader = command.ExecuteReader(); var result = new List<ActiveModel>();
         while (reader.Read()) result.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2) == "classify"));
@@ -300,6 +319,25 @@ public class ServerEnvironment
         foreach (var batch in Regex.Split(sql.TrimStart('\uFEFF'), @"^\s*GO\s*\r?$", RegexOptions.Multiline | RegexOptions.IgnoreCase).Where(b => !string.IsNullOrWhiteSpace(b)))
         { using var command = connection.CreateCommand(); command.CommandText = batch; command.CommandTimeout = 300; command.ExecuteNonQuery(); }
     }
+    public virtual void Sql(string connectionString, string sql, params SqlParameter[] parameters)
+    {
+        using var connection = new SqlConnection(connectionString); connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.CommandTimeout = 300;
+        command.Parameters.AddRange(parameters);
+        command.ExecuteNonQuery();
+    }
+    public virtual void VerifyAppLogin(string connectionString)
+    {
+        var verification = new SqlConnectionStringBuilder(connectionString) { Pooling = false };
+        using var connection = new SqlConnection(verification.ConnectionString); connection.Open();
+        using var command = connection.CreateCommand(); command.CommandText = "SELECT 1";
+        command.ExecuteScalar();
+    }
+    public virtual bool OpenSqlProbe(string connectionString, string database) =>
+        SqlConnectionTest.Open(connectionString, database);
+    public virtual Task<HttpsTrust> HttpsTrust(string url) => HttpsTrustProbe.Probe(url);
     public virtual async Task<int> Http(string url)
     {
         try

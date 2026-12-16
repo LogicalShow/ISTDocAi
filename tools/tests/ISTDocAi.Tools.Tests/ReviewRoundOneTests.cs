@@ -373,5 +373,10 @@ public sealed class KitPrepareAddressTests
         public ConsoleKeyInfo ReadKey() => throw new NotSupportedException();
         public void Write(string text) => Output.Append(text);
         public void WriteLine(string text) => Output.AppendLine(text);
+        public void ReplaceInput(int echoedLength, string replacement)
+        {
+            Output.Length -= echoedLength;
+            Output.Append(replacement);
+        }
     }
 }

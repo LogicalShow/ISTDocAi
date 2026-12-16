@@ -47,6 +47,96 @@ public sealed class StageBCliTests : ISTDocAi.Tools.Tests.GuardedToolTests
         Assert.Contains(new string('x', 60) + new string('*', 10) + erase, console.Output.ToString());
     }
     [Test]
+    public void Connection_string_replaces_wrapped_text_after_the_buffer_scrolls()
+    {
+        const string prefix = "Server=localhost;Database=DocAi;PWD=";
+        const string sample = "Readable-Example-Password-1234567890";
+        const string suffix = ";Encrypt=Strict";
+        const string prompt = "SQL (visible while you type): ";
+        const int width = 21;
+        var input = prefix + sample + suffix;
+        var console = new FakeConsole(input + "\r") { BufferWidth = width, BufferHeight = 5 };
+
+        Assert.Equal(input, CliPrompts.ConnectionString(console, "SQL"));
+        Assert.Equal(1, console.ScrolledRows);
+        Assert.Equal(prompt[width..] + prefix + "********" + suffix + Environment.NewLine, console.Output.ToString());
+        Assert.DoesNotContain(sample, console.Output.ToString());
+    }
+
+    [TestCase(6, 4, 21, 82, 8)]
+    [TestCase(0, 1, 21, 96, 0)]
+    public void Input_start_uses_live_wrapped_cursor_and_clamps_to_visible_buffer(
+        int left, int top, int width, int echoedLength, int expected)
+    {
+        Assert.Equal(expected, ProvisionConsole.InputStart(left, top, width, echoedLength));
+    }
+
+    [Test]
+    public void Connection_string_backspace_updates_input_across_a_line_boundary()
+    {
+        const string input = "Server=localhost;Password=TypedValue";
+        const string prompt = "SQL (visible while you type): ";
+        var console = new FakeConsole(input + "x\b!\r") { BufferWidth = prompt.Length + input.Length + 1, BufferHeight = 2 };
+
+        Assert.Equal(input + "!", CliPrompts.ConnectionString(console, "SQL"));
+        Assert.Equal(prompt + "Server=localhost;Password=********" + Environment.NewLine, console.Output.ToString());
+    }
+
+    [TestCase(5, 3, 7, 3, 2)]
+    [TestCase(20, 4, 2, 4, 3)]
+    public void Echo_cell_count_handles_wide_characters_and_scroll(int left, int top, int endLeft, int endTop, int cells)
+    {
+        Assert.Equal(cells, ProvisionConsole.InputAdvance((left, top), (endLeft, endTop), 21));
+    }
+
+    [Test]
+    public void Connection_string_erases_every_cell_of_wide_password_characters()
+    {
+        const string prefix = "Password=";
+        const string suffix = ";Server=localhost";
+        var input = prefix + "\u5bc6\u78bc" + suffix;
+        var console = new FakeConsole(prefix + "\u5bc6\u5bc6\b\u78bc" + suffix + "\r")
+        {
+            CellWidth = character => char.IsAscii(character) ? 1 : 2
+        };
+        Assert.Equal(input, CliPrompts.ConnectionString(console, "SQL"));
+        Assert.Equal("SQL (visible while you type): " + prefix + "********" + suffix + Environment.NewLine, console.Output.ToString());
+    }
+
+    [Test]
+    public void Connection_string_escape_erases_input_and_cancels()
+    {
+        var console = new FakeConsole("Server=localhost;Password=Incomplete\u001b");
+
+        Assert.Throws<CliCancelled>(() => CliPrompts.ConnectionString(console, "SQL"));
+        Assert.Equal("SQL (visible while you type): " + Environment.NewLine, console.Output.ToString());
+    }
+
+    [Test]
+    public void Connection_string_requires_input_and_keeps_passwordless_input_intact()
+    {
+        var console = new FakeConsole("\r");
+        var refusal = Assert.Throws<CliRefusal>(() => CliPrompts.ConnectionString(console, "SQL"));
+        Assert.Equal("Paste a connection string or choose 1.", refusal.Message);
+
+        const string input = "Server=localhost;Database=DocAi;Integrated Security=SSPI";
+        console = new FakeConsole(input + "\r");
+        Assert.Equal(input, CliPrompts.ConnectionString(console, "SQL"));
+        Assert.Equal("SQL (visible while you type): " + input + Environment.NewLine, console.Output.ToString());
+    }
+
+    [Test]
+    public void Connection_string_redirected_output_only_writes_the_masked_value()
+    {
+        const string input = "Server=localhost;Password=Secret";
+        var console = new FakeConsole(input + "\r") { IsOutputRedirected = true };
+
+        Assert.Equal(input, CliPrompts.ConnectionString(console, "SQL"));
+        Assert.Equal(0, console.WrittenSingleCharacters);
+        Assert.Equal("SQL: Server=localhost;Password=********" + Environment.NewLine, console.Output.ToString());
+    }
+
+    [Test]
     public void Prompt_defaults_and_cancellation()
     {
         var console = new FakeConsole("") { Line = "" };
@@ -54,19 +144,54 @@ public sealed class StageBCliTests : ISTDocAi.Tools.Tests.GuardedToolTests
         Assert.Throws<CliCancelled>(() => CliPrompts.Confirm(console, false));
         CliPrompts.Confirm(console, true);
     }
-    internal sealed class FakeConsole(string keys) : IProvisionConsole
+    internal sealed class FakeConsole(string keys) : IInteractiveProvisionConsole
     {
         private int index;
+        public bool IsInputRedirected => false;
+        public bool IsOutputRedirected { get; init; }
+        public Func<char, int>? CellWidth { get; init; }
+        public int BufferWidth { get; init; }
+        public int BufferHeight { get; init; }
+        public int ScrolledRows { get; private set; }
+        public int WrittenSingleCharacters { get; private set; }
         public string? Line { get; init; }
         public StringBuilder Output { get; } = new();
         public string? ReadLine() => Line;
         public ConsoleKeyInfo ReadKey()
         {
             var character = keys[index++];
-            return new(character, character switch { '\r' => ConsoleKey.Enter, '\b' => ConsoleKey.Backspace, _ => ConsoleKey.A }, false, false, false);
+            return new(character, character switch
+            {
+                '\r' => ConsoleKey.Enter,
+                '\b' => ConsoleKey.Backspace,
+                '\u001b' => ConsoleKey.Escape,
+                _ => ConsoleKey.A
+            }, false, false, false);
         }
-        public void Write(string text) => Output.Append(text);
+        public void Write(string text)
+        {
+            if (text.Length == 1) WrittenSingleCharacters++;
+            Output.Append(text);
+            if (BufferWidth == 0) return;
+            var rows = Output.Length / BufferWidth - BufferHeight + 1;
+            if (rows <= 0) return;
+            Output.Remove(0, rows * BufferWidth);
+            ScrolledRows += rows;
+        }
         public void WriteLine(string text) => Output.AppendLine(text);
+        public int EchoInput(char character)
+        {
+            var cells = CellWidth?.Invoke(character) ?? 1;
+            Write(character + new string('\0', cells - 1));
+            return cells;
+        }
+        public void ReplaceInput(int echoedLength, string replacement)
+        {
+            Output.Length = BufferWidth == 0
+                ? Output.Length - echoedLength
+                : ProvisionConsole.InputStart(Output.Length % BufferWidth, Output.Length / BufferWidth, BufferWidth, echoedLength);
+            Output.Append(replacement);
+        }
     }
 }
 public sealed class StageBDiscoveryTests : ISTDocAi.Tools.Tests.GuardedToolTests
@@ -197,6 +322,58 @@ public sealed class StageBStatusTests : ISTDocAi.Tools.Tests.GuardedToolTests
         Assert.DoesNotContain(AdminMessage, output);
     }
 
+    [TestCase(true, true, true, "DocAi HTTPS: trusted by this machine: yes | name matches: yes", null)]
+    [TestCase(true, false, true, "DocAi HTTPS: trusted by this machine: no | name matches: yes", "is not trusted by this machine")]
+    [TestCase(true, true, false, "DocAi HTTPS: trusted by this machine: yes | name matches: no", "does not match the host name")]
+    [TestCase(false, false, false, "DocAi HTTPS: cannot connect", "This server cannot reach or does not trust")]
+    public async Task Kit_status_reports_https_trust_on_a_readable_path_without_elevation(bool reachable, bool trusted, bool nameMatches, string status, string? reason)
+    {
+        CreateCandidate(true);
+        var path = Path.Combine(folder.FullName, "App_Data", KitSecrets);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, "<appSettings><add key='DocAiProvision:BaseUrl' value='https://docai.example/' /></appSettings>");
+        var trust = new HttpsTrust(reachable, "CN=docai.example", "CN=Example CA", DateTimeOffset.UtcNow.AddDays(2), trusted, nameMatches, "");
+        var env = new StatusEnvironment(false, trust: trust);
+        var console = new StageBCliTests.FakeConsole("");
+        Assert.Equal(0, await ProvisionRunner.Run(StatusArguments(folder.FullName), true, console, env));
+        Assert.Equal("https://docai.example/", env.ProbedUrl);
+        var output = console.Output.ToString();
+        Assert.Contains(status, output);
+        if (reason is not null) Assert.Contains(reason, output);
+        Assert.DoesNotContain(AdminMessage, output);
+    }
+
+    [TestCase("ABCDEF0123456789ABCDEF0123456789ABCDEF01", true)]
+    [TestCase("0123456789ABCDEF0123456789ABCDEF01234567", false)]
+    public async Task Kit_status_reports_the_recorded_certificate_and_warns_when_it_changes(string presented, bool different)
+    {
+        const string recorded = "0123456789ABCDEF0123456789ABCDEF01234567";
+        const string apiKey = "status-fake-api-key-marker";
+        const string webhook = "status-fake-webhook-key-marker";
+        CreateCandidate(true);
+        var path = Path.Combine(folder.FullName, "App_Data", KitSecrets);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, $"""
+            <appSettings>
+              <add key="DocAiProvision:BaseUrl" value="https://docai.example/" />
+              <add key="DocAiProvision:TrustedCertificate" value="{recorded}" />
+              <add key="DocAi:ApiKey" value="{apiKey}" />
+              <add key="DocAi:WebhookSecret1" value="{webhook}" />
+            </appSettings>
+            """);
+        var trust = new HttpsTrust(true, "CN=docai.example", "CN=docai.example", DateTimeOffset.UtcNow.AddDays(2), !different, true, "") { Thumbprint = presented };
+        var console = new StageBCliTests.FakeConsole("");
+
+        Assert.Equal(0, await ProvisionRunner.Run(StatusArguments(folder.FullName), true, console, new StatusEnvironment(false, trust: trust)));
+
+        var output = console.Output.ToString();
+        Assert.Contains("Trusted DocAi certificate (added by KitSetup): " + recorded, output);
+        var warning = $"WARNING: DocAi now presents a different certificate ({presented}). Compare it with ServerSetup's Health check, then run 8) Trust the DocAi HTTPS certificate again.";
+        Assert.Equal(different, output.Contains(warning, StringComparison.Ordinal));
+        Assert.DoesNotContain(apiKey, output);
+        Assert.DoesNotContain(webhook, output);
+    }
+
     private static string[] StatusArguments(string path) => ["status", "--path", path, "--pool-account", "IIS AppPool\\Test"];
 
     private void CreateCandidate(bool kit)
@@ -213,13 +390,103 @@ public sealed class StageBStatusTests : ISTDocAi.Tools.Tests.GuardedToolTests
         }
     }
 
-    private sealed class StatusEnvironment(bool elevated, string? deniedPath = null) : ProvisionEnvironment
+    private sealed class StatusEnvironment(bool elevated, string? deniedPath = null, HttpsTrust? trust = null) : ProvisionEnvironment
     {
+        public string? ProbedUrl;
         public override bool Elevated => elevated;
         public override string Read(string path) => path == deniedPath ? throw new UnauthorizedAccessException(DeniedDetails) : base.Read(path);
         public override byte[] ReadBytes(string path) => path == deniedPath ? throw new UnauthorizedAccessException(DeniedDetails) : base.ReadBytes(path);
+        public override Task<HttpsTrust> HttpsTrust(string url)
+        {
+            ProbedUrl = url;
+            return Task.FromResult(trust ?? throw new AssertionException("Unexpected HTTPS probe."));
+        }
     }
 }
+
+public sealed class KitHttpsTests
+{
+    private const string Path = @"C:\kit\App_Data\docai.secrets.config";
+    private static readonly IisApplication App = new("Test", @"C:\kit", "", @"IIS AppPool\Test", null);
+
+    private sealed class KitEnvironment(HttpsTrust trust) : ProvisionEnvironment
+    {
+        public readonly List<string> Steps = [];
+        public string? SavedState;
+        public override string Read(string path) => "<configuration><connectionStrings><add name='ConnectionString' connectionString='Server=fake;Database=company;Integrated Security=True' /></connectionStrings></configuration>";
+        public override Task<HttpsTrust> HttpsTrust(string url) { Steps.Add("probe " + url); return Task.FromResult(trust); }
+        public override Task<CatalogResult> Catalog(string url, string apiKey, string consumerCode)
+        {
+            Steps.Add("catalog " + consumerCode);
+            return Task.FromResult(new CatalogResult(true, 0, "DocAi consumer verified."));
+        }
+        public override CompanyIdentity Identity(string connection, string product) => new("company", "Example", "FWD-UNF");
+        public override void SaveKitSecrets(string path, KitSecretsFile file, string account)
+        {
+            Steps.Add("save");
+            SavedState = file.Get("DocAiProvision:State");
+        }
+    }
+
+    [TestCase(true, false, true, false, "The DocAi certificate (CN=docai.example, issued by CN=Example CA) is not trusted by this machine.")]
+    [TestCase(true, true, false, false, "The DocAi certificate does not match the host name in https://docai.example/.")]
+    [TestCase(true, true, true, true, "The DocAi certificate for https://docai.example/ has expired.")]
+    public async Task Activate_refuses_before_catalog_and_prepare_warns_but_continues(bool reachable, bool trusted, bool matches, bool expired, string reason)
+    {
+        var trust = new HttpsTrust(reachable, "CN=docai.example", "CN=Example CA", DateTimeOffset.UtcNow.AddDays(expired ? -2 : 2), trusted, matches, "");
+        var env = new KitEnvironment(trust);
+        var file = KitSecretsFile.Parse("<appSettings />");
+        var console = new ServerSetupTests.Input();
+        var prepare = CliArguments.Parse(["prepare", "--product", "FWD", "--tenant", "UNF", "--name", "Forwarding", "--callback-url", TestData.Request.CallbackUrl, "--docai-url", TestData.Request.BaseUrl, "--yes"], true);
+        Assert.Equal(0, await ProvisionRunner.Kit(prepare, App, Path, file, console, env));
+        Assert.Contains("WARNING: " + reason, console.RenderedOutput);
+        Assert.Equal("Prepared", env.SavedState);
+        Assert.Equal(new[] { "probe https://docai.example/", "save" }, env.Steps);
+
+        env.Steps.Clear();
+        console = new ServerSetupTests.Input();
+        Assert.Equal(2, await ProvisionRunner.Kit(CliArguments.Parse(["activate", "--yes"], true), App, Path, file, console, env));
+        Assert.Contains(reason, console.RenderedOutput);
+        Assert.Contains("check that the DocAi service is running", console.RenderedOutput);
+        Assert.Equal("Prepared", file.Get("DocAiProvision:State"));
+        Assert.Equal(new[] { "probe https://docai.example/" }, env.Steps);
+    }
+
+    [Test]
+    public async Task Activate_points_to_option_8_for_an_eligible_untrusted_certificate()
+    {
+        var env = new KitEnvironment(new(true, "CN=docai.example", "CN=docai.example", DateTimeOffset.UtcNow.AddDays(2), false, true, "")
+        {
+            SelfSigned = true,
+            NotBefore = DateTimeOffset.UtcNow.AddDays(-1)
+        });
+        var file = KitSecretsFile.Parse("<appSettings />");
+        file.Prepare(TestData.Request, TestData.Created);
+        var console = new ServerSetupTests.Input();
+
+        Assert.Equal(2, await ProvisionRunner.Kit(CliArguments.Parse(["activate", "--yes"], true), App, Path, file, console, env));
+
+        Assert.Contains("8) Trust the DocAi HTTPS certificate", console.RenderedOutput);
+        Assert.Contains("compare thumbprints first", console.RenderedOutput);
+        Assert.Equal(new[] { "probe https://docai.example/" }, env.Steps);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task Activate_checks_catalog_when_https_is_trusted_or_the_direct_probe_is_unreachable(bool reachable)
+    {
+        var env = new KitEnvironment(new(reachable, "CN=docai.example", "CN=Example CA", DateTimeOffset.UtcNow.AddDays(2), reachable, reachable, ""));
+        var file = KitSecretsFile.Parse("<appSettings />");
+        file.Prepare(TestData.Request, TestData.Created);
+        var console = new ServerSetupTests.Input();
+        Assert.Equal(0, await ProvisionRunner.Kit(CliArguments.Parse(["activate", "--yes"], true), App, Path, file, console, env));
+        Assert.Equal("Active", env.SavedState);
+        Assert.Equal("true", file.Get("DocAi:Enabled"));
+        Assert.Contains("DocAi consumer verified.", console.RenderedOutput);
+        Assert.Equal(new[] { "probe https://docai.example/", "catalog FWD-UNF", "save" }, env.Steps);
+    }
+}
+
 public sealed class StageBConfigurationTests : ISTDocAi.Tools.Tests.GuardedToolTests
 {
     [Test]

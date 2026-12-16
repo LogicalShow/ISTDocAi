@@ -16,6 +16,20 @@ public class SetupEnvironment
     public virtual bool Elevated => OperatingSystem.IsWindows() && new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
     public virtual bool PauseAtExit => OperatingSystem.IsWindows() && NativeConsole.Alone();
     public virtual SqlConnection Connection(string connection) => new(CompanyIdentityCheck.AdjustConnectionString(connection));
+    public virtual async Task ApplyCompanySchema(SqlConnection company, string sql)
+    {
+        try { await company.OpenAsync(); }
+        catch (SqlException e) when (e.Number is <50000 or >51999)
+        {
+            throw new CliEnvironment("Cannot connect to the kit company database from Web.config. Check the server name and that SQL Server is running, then rerun.");
+        }
+        using var command = company.CreateCommand();
+        command.CommandTimeout = 120;
+        command.CommandText = sql;
+        await command.ExecuteNonQueryAsync();
+    }
+    public virtual CompanyIdentity QueryCompanyIdentity(string connectionString, string product) =>
+        CompanyIdentityCheck.Query(connectionString, product);
     public virtual bool CertificateReady(string thumbprint)
     {
         using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);

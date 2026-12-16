@@ -21,8 +21,7 @@ public static class ModelReviewCli
             using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(90) };
             return await Execute(a, c, new DocumentModelClient(http, credential, a.Required("endpoint")), async () =>
             {
-                var interactive = !Redirected(c);
-                var server = a.Has("sql-server") ? a.Get("sql-server") : interactive ? CliPrompts.Ask(c, "SQL Server") : throw new ArgumentException("--sql-server required with redirected input.");
+                var server = a.SqlServer(c, !Redirected(c));
                 var database = a.Get("database", "ISTDocAi");
                 await using var sql = new SqlRunner(server, database, a.Has("trust-server-certificate"));
                 var row = (await sql.Execute(ModelUpgradeSql.Active(a.Get("document-type-code"), a.Get("shipping-line")))).Single().Single();

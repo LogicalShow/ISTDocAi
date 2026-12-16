@@ -17,13 +17,18 @@ public sealed class ModelUpgradeMenuTests
         public ConsoleKeyInfo ReadKey() => throw new AssertionException("Unexpected key input");
         public void Write(string text) { Output.Add(text); wrote?.Invoke(text); }
         public void WriteLine(string text) { Output.Add(text); wrote?.Invoke(text); }
+        public void ReplaceInput(int echoedLength, string replacement)
+        {
+            Output.RemoveRange(Output.Count - echoedLength, echoedLength);
+            if (replacement.Length > 0) Output.Add(replacement);
+        }
     }
-    private static string[] Start => ["4", "2", "MANIFEST", "new", ModelReviewTests.Endpoint, "", "", "SQL01", "", "no", "REF", ""];
+    private static string[] Start => ["4", "2", "MANIFEST", "new", ModelReviewTests.Endpoint, "", "", "", "SQL01", "", "no", "", "REF", ""];
 
     [Test]
     public async Task Zero_padded_choice_starts_the_guided_upgrade()
     {
-        var start = Start.Take(10).ToArray();
+        var start = Start.Take(Start.Length - 2).ToArray();
         start[1] = "02";
         var c = new Input(start.Concat(["", "0", "0"]));
         OperatorArguments? draft = null;
@@ -128,7 +133,7 @@ public sealed class ModelUpgradeMenuTests
     public async Task Auto_passes_final_routes_and_white_confirmation_to_existing_command()
     {
         var folder = ModelVerdictTests.Folder(); var (_, draft, review) = ModelVerdictTests.Auto();
-        var c = new Input(["4", "2", "AUTO", "new", ModelReviewTests.Endpoint, "", "SQL01", "", "no", "", "yes", "0.99", "TEST", "0.7", "1", "", "0"]);
+        var c = new Input(["4", "2", "AUTO", "new", ModelReviewTests.Endpoint, "", "", "SQL01", "", "no", "", "", "yes", "0.99", "TEST", "0.7", "1", "", "0"]);
         var menu = new OperatorMenu(c) { PriceStatusReader = (_, _, _) => Task.FromResult(new AzurePriceStatus(new System.Text.Json.Nodes.JsonObject())), ReviewFolder = () => folder, DraftRunner = (_, _) => { ModelVerdictTests.Save(folder, draft, review, true); return Task.FromResult(0); } };
         string[]? call = null;
         try
