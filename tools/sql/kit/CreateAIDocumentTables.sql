@@ -198,7 +198,6 @@ BEGIN TRY
             ResultType varchar(32) NULL,
             RequestedShippingLineCode varchar(20) NULL,
             Reprocess bit NOT NULL CONSTRAINT DF_AIDocumentExtractions_Reprocess DEFAULT (0),
-            IsDemo bit NOT NULL CONSTRAINT DF_AIDocumentExtractions_IsDemo DEFAULT (0),
             EntityName varchar(50) NULL,
             EntityID bigint NULL,
             StoredFileName varchar(64) NOT NULL,
@@ -233,25 +232,58 @@ BEGIN TRY
     IF OBJECT_ID(N'dbo.CK_AIDocumentExtractions_ReviewContextJson', N'C') IS NULL
         EXEC (N'ALTER TABLE dbo.AIDocumentExtractions ADD CONSTRAINT CK_AIDocumentExtractions_ReviewContextJson CHECK (ISJSON(ReviewContextJson) = 1);');
 
+    -- Demo mode was removed before release; databases made by earlier versions of this script still have
+    -- IsDemo. Its four indexes are dropped here and recreated below without it. Dynamic SQL: the column may
+    -- not exist when the script is compiled.
+    IF COL_LENGTH('dbo.AIDocumentExtractions', 'IsDemo') IS NOT NULL
+    BEGIN
+        DECLARE @DemoRows int, @DemoDefault sysname, @DropDemoDefault nvarchar(400);
+        EXEC sys.sp_executesql N'SELECT @Count = COUNT(*) FROM dbo.AIDocumentExtractions WHERE IsDemo = 1;',
+            N'@Count int OUTPUT', @Count = @DemoRows OUTPUT;
+        IF @DemoRows > 0
+            THROW 50003, 'dbo.AIDocumentExtractions has Demo-mode rows (IsDemo = 1). Demo mode was removed and those rows are test data: delete them and their dbo.AIDocumentBills rows, then run this script again.', 1;
+
+        IF INDEXPROPERTY(OBJECT_ID(N'dbo.AIDocumentExtractions'), N'IX_AIDocumentExtractions_RemoteRun', 'IndexID') IS NOT NULL
+            DROP INDEX IX_AIDocumentExtractions_RemoteRun ON dbo.AIDocumentExtractions;
+        IF INDEXPROPERTY(OBJECT_ID(N'dbo.AIDocumentExtractions'), N'IX_AIDocumentExtractions_File', 'IndexID') IS NOT NULL
+            DROP INDEX IX_AIDocumentExtractions_File ON dbo.AIDocumentExtractions;
+        IF INDEXPROPERTY(OBJECT_ID(N'dbo.AIDocumentExtractions'), N'IX_AIDocumentExtractions_Due', 'IndexID') IS NOT NULL
+            DROP INDEX IX_AIDocumentExtractions_Due ON dbo.AIDocumentExtractions;
+        IF INDEXPROPERTY(OBJECT_ID(N'dbo.AIDocumentExtractions'), N'IX_AIDocumentExtractions_Recent', 'IndexID') IS NOT NULL
+            DROP INDEX IX_AIDocumentExtractions_Recent ON dbo.AIDocumentExtractions;
+
+        SELECT @DemoDefault = dc.name
+        FROM sys.default_constraints dc
+        INNER JOIN sys.columns c ON c.object_id = dc.parent_object_id AND c.column_id = dc.parent_column_id
+        WHERE dc.parent_object_id = OBJECT_ID(N'dbo.AIDocumentExtractions') AND c.name = N'IsDemo';
+        IF @DemoDefault IS NOT NULL
+        BEGIN
+            SET @DropDemoDefault = N'ALTER TABLE dbo.AIDocumentExtractions DROP CONSTRAINT ' + QUOTENAME(@DemoDefault) + N';';
+            EXEC sys.sp_executesql @DropDemoDefault;
+        END;
+        EXEC (N'ALTER TABLE dbo.AIDocumentExtractions DROP COLUMN IsDemo;');
+        PRINT 'Removed the IsDemo column from dbo.AIDocumentExtractions.';
+    END;
+
     -- A filtered index's WHERE is compiled with the whole script, before the checks above run; dynamic SQL
     -- keeps an existing table with missing columns at the friendly refusal instead of "Invalid column name".
-    -- Non-unique: separate entities/modes can legitimately share a remote job/run.
+    -- Non-unique: separate entities can legitimately share a remote job/run.
     IF INDEXPROPERTY(OBJECT_ID(N'dbo.AIDocumentExtractions'), N'IX_AIDocumentExtractions_RemoteRun', 'IndexID') IS NULL
         EXEC (N'CREATE INDEX IX_AIDocumentExtractions_RemoteRun
-            ON dbo.AIDocumentExtractions(RemoteJobId, RemoteRunNo, IsDemo)
+            ON dbo.AIDocumentExtractions(RemoteJobId, RemoteRunNo)
             INCLUDE (EntityName, EntityID, SupersededByExtractionID, ExtractionStatus, CreatedAt)
             WHERE RemoteJobId IS NOT NULL AND RemoteRunNo IS NOT NULL;');
     IF INDEXPROPERTY(OBJECT_ID(N'dbo.AIDocumentExtractions'), N'IX_AIDocumentExtractions_File', 'IndexID') IS NULL
         CREATE INDEX IX_AIDocumentExtractions_File
-            ON dbo.AIDocumentExtractions(FileSha256, RequestedDocumentTypeCode, IsDemo, EntityID, CreatedAt DESC)
+            ON dbo.AIDocumentExtractions(FileSha256, RequestedDocumentTypeCode, EntityID, CreatedAt DESC)
             INCLUDE (RequestedShippingLineCode, EntityName, ExtractionStatus, RemoteJobId, RemoteRunNo, SupersededByExtractionID, ResultPurgedAt);
     IF INDEXPROPERTY(OBJECT_ID(N'dbo.AIDocumentExtractions'), N'IX_AIDocumentExtractions_Due', 'IndexID') IS NULL
         CREATE INDEX IX_AIDocumentExtractions_Due
-            ON dbo.AIDocumentExtractions(IsDemo, ExtractionStatus, NextSubmitAt)
+            ON dbo.AIDocumentExtractions(ExtractionStatus, NextSubmitAt)
             INCLUDE (LastCheckedAt, SubmittedAt);
     IF INDEXPROPERTY(OBJECT_ID(N'dbo.AIDocumentExtractions'), N'IX_AIDocumentExtractions_Recent', 'IndexID') IS NULL
         CREATE INDEX IX_AIDocumentExtractions_Recent
-            ON dbo.AIDocumentExtractions(IsDemo, CreatedAt DESC, ID DESC);
+            ON dbo.AIDocumentExtractions(CreatedAt DESC, ID DESC);
     IF INDEXPROPERTY(OBJECT_ID(N'dbo.AIDocumentExtractions'), N'IX_AIDocumentExtractions_Superseded', 'IndexID') IS NULL
         EXEC (N'CREATE INDEX IX_AIDocumentExtractions_Superseded
             ON dbo.AIDocumentExtractions(SupersededByExtractionID) INCLUDE (ExtractionStatus)

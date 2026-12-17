@@ -120,7 +120,7 @@ public sealed class KitSecretsFile
         if (Get("DocAiProvision:State") != "Prepared") throw new InvalidOperationException("Kit state is not Prepared; activate refused.");
         if (Pairing().ConsumerCode != verifiedConsumerCode) throw new InvalidOperationException("Verified consumer code mismatch.");
         Set("DocAi:BaseUrl", Codes.BaseUrl(Get("DocAiProvision:BaseUrl")!));
-        Set("DocAi:Enabled", "true"); Set("DocAi:Mode", "Live"); Set("DocAi:RemotePolling", "On"); Set("DocAiProvision:State", "Active");
+        Set("DocAi:Enabled", "true"); Set("DocAi:RemotePolling", "On"); Set("DocAiProvision:State", "Active");
     }
 
     public void Cancel()

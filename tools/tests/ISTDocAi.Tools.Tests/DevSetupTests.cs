@@ -152,6 +152,105 @@ public sealed class DevSetupSqlTests : GuardedToolTests
         Assert.That((int)(await cmd.ExecuteScalarAsync())!, Is.EqualTo(0));
     }
 
+    // Demo mode was removed: IsDemo is gone from the table and from every index key.
+    private static readonly (string Index, string Keys)[] DemoFreeIndexes =
+    [
+        ("IX_AIDocumentExtractions_RemoteRun", "RemoteJobId,RemoteRunNo"),
+        ("IX_AIDocumentExtractions_File", "FileSha256,RequestedDocumentTypeCode,EntityID,CreatedAt DESC"),
+        ("IX_AIDocumentExtractions_Due", "ExtractionStatus,NextSubmitAt"),
+        ("IX_AIDocumentExtractions_Recent", "CreatedAt DESC,ID DESC")
+    ];
+
+    [Test]
+    public async Task Kit_tables_have_no_demo_column_or_demo_index_keys()
+    {
+        await Execute(company, KitDatabase.Sql("FWD", "UNF"));
+        Assert.That(await Scalar("SELECT COL_LENGTH('dbo.AIDocumentExtractions', 'IsDemo');"), Is.EqualTo(DBNull.Value));
+        foreach (var (index, keys) in DemoFreeIndexes) Assert.That(await IndexKeys(index), Is.EqualTo(keys), index);
+    }
+
+    [Test]
+    public async Task Kit_tables_remove_the_old_demo_column_and_keep_live_rows()
+    {
+        await Execute(company, KitDatabase.Sql("FWD", "UNF"));
+        await MakeOldDemoShape(demoRow: false);
+        Assert.That(await Scalar("SELECT COUNT(*) FROM sys.default_constraints WHERE name = 'DF_Legacy_Demo_Flag';"), Is.EqualTo(1));
+
+        await Execute(company, KitDatabase.Sql("FWD", "UNF"));
+        await Execute(company, KitDatabase.Sql("FWD", "UNF"));
+
+        Assert.That(await Scalar("SELECT COL_LENGTH('dbo.AIDocumentExtractions', 'IsDemo');"), Is.EqualTo(DBNull.Value));
+        Assert.That(await Scalar("SELECT COUNT(*) FROM sys.default_constraints WHERE name = 'DF_Legacy_Demo_Flag';"), Is.EqualTo(0));
+        Assert.That(await Scalar("SELECT COUNT(*) FROM dbo.AIDocumentExtractions WHERE OriginalFileName = N'live.pdf';"), Is.EqualTo(1));
+        foreach (var (index, keys) in DemoFreeIndexes) Assert.That(await IndexKeys(index), Is.EqualTo(keys), index);
+    }
+
+    [Test]
+    public async Task Kit_tables_refuse_demo_rows_without_changes()
+    {
+        await Execute(company, KitDatabase.Sql("FWD", "UNF"));
+        await MakeOldDemoShape(demoRow: true);
+
+        var error = Assert.ThrowsAsync<SqlException>(() => Execute(company, KitDatabase.Sql("FWD", "UNF")))!;
+        Assert.That(error.Number, Is.EqualTo(50003));
+        Assert.That(error.Message, Does.StartWith("dbo.AIDocumentExtractions has Demo-mode rows (IsDemo = 1)."));
+        Assert.That(await Scalar("SELECT COL_LENGTH('dbo.AIDocumentExtractions', 'IsDemo');"), Is.Not.EqualTo(DBNull.Value));
+        Assert.That(await Scalar("SELECT COUNT(*) FROM sys.default_constraints WHERE name = 'DF_Legacy_Demo_Flag';"), Is.EqualTo(1));
+        Assert.That(await Scalar("SELECT COUNT(*) FROM dbo.AIDocumentExtractions;"), Is.EqualTo(2));
+        Assert.That(await IndexKeys("IX_AIDocumentExtractions_Recent"), Is.EqualTo("IsDemo,CreatedAt DESC,ID DESC"));
+    }
+
+    // The table as earlier versions of the kit script made it, with a default name that is not the script's.
+    private async Task MakeOldDemoShape(bool demoRow)
+    {
+        await Execute(company, """
+            DROP INDEX IX_AIDocumentExtractions_RemoteRun ON dbo.AIDocumentExtractions;
+            DROP INDEX IX_AIDocumentExtractions_File ON dbo.AIDocumentExtractions;
+            DROP INDEX IX_AIDocumentExtractions_Due ON dbo.AIDocumentExtractions;
+            DROP INDEX IX_AIDocumentExtractions_Recent ON dbo.AIDocumentExtractions;
+            ALTER TABLE dbo.AIDocumentExtractions ADD IsDemo bit NOT NULL CONSTRAINT DF_Legacy_Demo_Flag DEFAULT (0);
+            """);
+        await Execute(company, """
+            CREATE INDEX IX_AIDocumentExtractions_RemoteRun ON dbo.AIDocumentExtractions(RemoteJobId, RemoteRunNo, IsDemo)
+                INCLUDE (EntityName, EntityID, SupersededByExtractionID, ExtractionStatus, CreatedAt)
+                WHERE RemoteJobId IS NOT NULL AND RemoteRunNo IS NOT NULL;
+            CREATE INDEX IX_AIDocumentExtractions_File ON dbo.AIDocumentExtractions(FileSha256, RequestedDocumentTypeCode, IsDemo, EntityID, CreatedAt DESC)
+                INCLUDE (RequestedShippingLineCode, EntityName, ExtractionStatus, RemoteJobId, RemoteRunNo, SupersededByExtractionID, ResultPurgedAt);
+            CREATE INDEX IX_AIDocumentExtractions_Due ON dbo.AIDocumentExtractions(IsDemo, ExtractionStatus, NextSubmitAt)
+                INCLUDE (LastCheckedAt, SubmittedAt);
+            CREATE INDEX IX_AIDocumentExtractions_Recent ON dbo.AIDocumentExtractions(IsDemo, CreatedAt DESC, ID DESC);
+            INSERT dbo.AIDocumentExtractions(ID, ExtractionStatus, RequestedDocumentTypeCode, StoredFileName, OriginalFileName, FileSha256, IsDemo)
+            VALUES(NEWID(), 'Completed', 'AUTO', 'live.pdf', N'live.pdf', CONVERT(binary(32), 1), 0);
+            """);
+        if (demoRow)
+            await Execute(company, """
+                INSERT dbo.AIDocumentExtractions(ID, ExtractionStatus, RequestedDocumentTypeCode, StoredFileName, OriginalFileName, FileSha256, IsDemo)
+                VALUES(NEWID(), 'Completed', 'AUTO', 'demo.pdf', N'demo.pdf', CONVERT(binary(32), 2), 1);
+                """);
+    }
+
+    private async Task<object> Scalar(string sql)
+    {
+        using var c = new SqlConnection(company); await c.OpenAsync();
+        using var cmd = new SqlCommand(sql, c);
+        return (await cmd.ExecuteScalarAsync())!;
+    }
+
+    private async Task<string> IndexKeys(string index)
+    {
+        using var c = new SqlConnection(company); await c.OpenAsync();
+        using var cmd = new SqlCommand("""
+            SELECT STRING_AGG(CONVERT(nvarchar(max), col.name + CASE WHEN ic.is_descending_key = 1 THEN N' DESC' ELSE N'' END), N',')
+                WITHIN GROUP (ORDER BY ic.key_ordinal)
+            FROM sys.indexes i
+            JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.is_included_column = 0
+            JOIN sys.columns col ON col.object_id = ic.object_id AND col.column_id = ic.column_id
+            WHERE i.object_id = OBJECT_ID(N'dbo.AIDocumentExtractions') AND i.name = @index;
+            """, c);
+        cmd.Parameters.Add("@index", System.Data.SqlDbType.NVarChar, 128).Value = index;
+        return (string)(await cmd.ExecuteScalarAsync())!;
+    }
+
     private async Task<Dictionary<string, string>> Snapshot()
     {
         using var c = new SqlConnection(service); await c.OpenAsync();

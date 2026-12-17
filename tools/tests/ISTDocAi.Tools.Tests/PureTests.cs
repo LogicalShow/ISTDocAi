@@ -162,7 +162,7 @@ public sealed class KitTests : ISTDocAi.Tools.Tests.GuardedToolTests
         Assert.Throws<InvalidOperationException>(() => resumed.Activate("FWD-CPW"));
         resumed.Activate("FWD-UNF");
         Assert.Equal("true", resumed.Get("DocAi:Enabled"));
-        Assert.Equal("Live", resumed.Get("DocAi:Mode"));
+        Assert.Null(resumed.Get("DocAi:Mode"));
         Assert.Equal("On", resumed.Get("DocAi:RemotePolling"));
         Assert.Equal(TestData.Request.BaseUrl, resumed.Get("DocAi:BaseUrl"));
         Assert.Equal("keep", resumed.Get("Other"));
